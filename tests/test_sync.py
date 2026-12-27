@@ -1,0 +1,250 @@
+"""The `sync` command end to end: only the network and the clock are replaced."""
+
+import json
+import sqlite3
+
+import pytest
+
+from meller import cli, db, specs
+from meller.db import connect, db_path
+
+from .store import API, PRODUCTS_1, PRODUCTS_2, SPEC_LIST, Pair
+
+ZURVO = Pair(1, "Lentes de Sol - Zurvo Black Olive")
+BRIO = Pair(2, "Lentes de Sol - Brio Red")
+
+
+def many_pairs(count: int) -> list[Pair]:
+    return [Pair(n, f"Lentes de Sol - Model{n:03} Olive") for n in range(1, count + 1)]
+
+
+def rows(query: str) -> list[sqlite3.Row]:
+    return connect(db_path()).execute(query).fetchall()
+
+
+def run_statuses() -> list[str]:
+    return [row["status"] for row in rows("SELECT status FROM runs ORDER BY run_id")]
+
+
+def refuse_calls_after(store, allowed: int, status: int = 429) -> None:
+    """Let `allowed` API calls through from now on, then refuse every one."""
+    already = sum(request.full_url == API for request in store.requests)
+
+    def intercept(url, call):
+        sent = sum(request.full_url == API for request in store.requests) - already
+        return (status, {}, b"") if call and sent > allowed else None
+
+    store.intercept = intercept
+
+
+def test_a_first_sync_stores_every_pair_with_specs_price_and_stock(store, capsys):
+    store.sell([ZURVO, BRIO])
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        "sunglasses in the sitemap: 2\nstored by this sync: 2\nmissing from this sync: 0\n" in out
+    )
+    [row] = rows(
+        "SELECT * FROM products p JOIN variants v ON v.product_id = p.id "
+        "JOIN observations o ON o.variant_id = v.id WHERE p.title LIKE '%Zurvo%'"
+    )
+    assert (row["width_mm"], row["height_mm"], row["temple_mm"]) == (140, 45, 150)
+    assert (row["shape"], row["polarized"], row["lens_category"]) == ("ovalada", 1, 3)
+    assert (row["lens_colour"], row["frame_colour"]) == ("Verde", "Negro")
+    assert (row["price"], row["list_price"], row["currency"]) == (2768.0, 3690.0, "UYU")
+    assert row["available"] == 1
+    assert SPEC_LIST in row["description"]
+    assert json.loads(row["collections"]) == ["clasicos"]
+    assert run_statuses() == ["complete"]
+
+
+def test_sold_out_pairs_are_asked_for_and_stored_as_sold_out(store):
+    store.sell([Pair(1, ZURVO.title, stock={"Default Title": False})])
+    cli.main(["sync"])
+    assert [row["available"] for row in rows("SELECT available FROM observations")] == [0]
+    assert store.calls("search_catalog")[0]["catalog"]["filters"] == {"available": False}
+
+
+def test_frames_found_by_a_search_are_not_stored(store):
+    store.sell([ZURVO])
+    store.catalog.append(Pair(9, "Armazón de Receta - Zurvo Black"))
+    cli.main(["sync"])
+    assert [row["title"] for row in rows("SELECT title FROM products")] == [ZURVO.title]
+
+
+def test_a_pair_the_store_does_not_return_is_named_and_the_sync_is_still_complete(store, capsys):
+    store.sell([ZURVO, BRIO])
+    store.catalog = [ZURVO]
+    assert cli.main(["sync"]) == 0
+    assert f"missing from this sync: 1\n  {BRIO.title}\n" in capsys.readouterr().out
+    assert run_statuses() == ["complete"]
+
+
+def test_a_second_sync_looks_pairs_up_by_id_and_reports_nothing_gone(store, capsys):
+    store.sell(many_pairs(12))
+    cli.main(["sync"])
+    searches = len(store.calls("search_catalog"))
+    capsys.readouterr()
+
+    assert cli.main(["sync"]) == 0
+
+    assert (
+        "stored by this sync: 12\nmissing from this sync: 0\ngone since the previous sync: 0\n"
+        in capsys.readouterr().out
+    )
+    assert len(store.calls("search_catalog")) == searches
+    assert [len(call["catalog"]["ids"]) for call in store.calls("lookup_catalog")] == [10, 2]
+
+
+def test_a_lookup_keeps_the_tags_that_only_a_search_returns(store):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    cli.main(["sync"])
+    assert store.calls("lookup_catalog")
+    assert [json.loads(row["tags"]) for row in rows("SELECT tags FROM products")] == [["mujer"]]
+
+
+def test_each_size_keeps_its_own_measures_and_stock_on_every_sync(store):
+    two_sizes = Pair(
+        1,
+        ZURVO.title,
+        description="Protección UV: 400 Medidas: S - Ancho: 136mm, altura: 42mm "
+        "L - Frontal: 141 mm, Alto: 46 mm Forma: Ovalada",
+        stock={"L": False, "S": True},
+    )
+    store.sell([two_sizes])
+    cli.main(["sync"])
+    cli.main(["sync"])
+    found = rows(
+        "SELECT run_id, label, width_mm, available FROM variants v "
+        "JOIN observations o ON o.variant_id = v.id ORDER BY run_id, label"
+    )
+    assert [tuple(row) for row in found] == [
+        (1, "L", 141, 0),
+        (1, "S", 136, 1),
+        (2, "L", 141, 0),
+        (2, "S", 136, 1),
+    ]
+
+
+def test_a_pair_that_left_the_sitemap_is_gone(store, capsys):
+    store.sell([ZURVO, BRIO])
+    cli.main(["sync"])
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    assert f"gone since the previous sync: 1\n  {BRIO.title}\n" in capsys.readouterr().out
+
+
+def test_a_renamed_pair_is_not_gone(store, capsys):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    capsys.readouterr()
+    store.sell([Pair(ZURVO.id, ZURVO.title, handle="another-handle")])
+    cli.main(["sync"])
+    assert (
+        "stored by this sync: 1\nmissing from this sync: 0\ngone since the previous sync: 0\n"
+        in capsys.readouterr().out
+    )
+
+
+def test_a_recreated_product_is_found_again_by_searching(store, capsys):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    store.sell([Pair(77, ZURVO.title)])
+    cli.main(["sync"])
+    capsys.readouterr()
+    searches = len(store.calls("search_catalog"))
+    cli.main(["sync"])
+    assert "stored by this sync: 1\nmissing from this sync: 0\n" in capsys.readouterr().out
+    assert len(store.calls("search_catalog")) == searches  # the new id is the one looked up
+
+
+@pytest.mark.parametrize("status", [403, 429, 430])
+def test_a_refusal_ends_the_sync_with_exit_3_and_no_further_request(store, capsys, status):
+    store.sell(many_pairs(25))
+    cli.main(["sync"])
+    capsys.readouterr()
+    before = len(store.requests)
+    refuse_calls_after(store, allowed=1, status=status)
+
+    assert cli.main(["sync"]) == 3
+
+    assert len(store.requests) - before == 4  # two sitemap files, one batch, the refusal
+    out = capsys.readouterr().out
+    assert "sync INCOMPLETE" in out
+    assert "stored by this sync: 10\nmissing from this sync: 15\n" in out
+    assert "gone since the previous sync: 0\n" in out  # unreached is not gone
+    assert run_statuses() == ["complete", "blocked"]
+
+
+def test_after_a_stop_the_next_sync_starts_with_the_pairs_left_behind(store):
+    store.sell(many_pairs(15))
+    cli.main(["sync"])
+    refuse_calls_after(store, allowed=1)
+    cli.main(["sync"])
+    reached = set(store.calls("lookup_catalog")[0]["catalog"]["ids"])
+    store.intercept = lambda url, call: None
+
+    assert cli.main(["sync"]) == 0
+
+    first_batch = store.calls("lookup_catalog")[2]["catalog"]["ids"]
+    assert len(reached) == 10
+    assert reached.isdisjoint(first_batch[:5])
+
+
+def test_an_api_error_sent_as_http_200_is_not_an_empty_answer(store, capsys):
+    error = b'{"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Throttled"}}'
+    store.intercept = lambda url, call: (200, {}, error) if call else None
+    assert cli.main(["sync"]) == 1
+    assert "sync INCOMPLETE" in capsys.readouterr().out
+    assert run_statuses() == ["failed"]
+
+
+@pytest.mark.parametrize("broken", [(500, {}, b""), (200, {}, b"<urlset>")], ids=["http", "xml"])
+def test_one_unreadable_product_file_records_nothing(store, broken):
+    store.sitemap_files = {PRODUCTS_1: [ZURVO], PRODUCTS_2: [BRIO]}
+    store.intercept = lambda url, call: broken if url == PRODUCTS_2 else None
+    assert cli.main(["sync"]) == 1
+    assert run_statuses() == []
+
+
+def test_a_refused_sitemap_exits_3(store):
+    store.intercept = lambda url, call: (429, {}, b"")
+    assert cli.main(["sync"]) == 3
+    assert len(store.requests) == 1
+
+
+def test_unknown_shapes_are_counted_with_the_store_words(store, capsys):
+    odd = SPEC_LIST.replace("Ovalada", "Trapezoidal")
+    store.sell([Pair(1, ZURVO.title, description=odd), BRIO])
+    cli.main(["sync"])
+    assert f"unknown shape: 1\n  {ZURVO.title}: Trapezoidal\n" in capsys.readouterr().out
+
+
+def test_a_new_parser_version_reparses_the_stored_texts_without_a_request(store, monkeypatch):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    with connect(db_path()) as connection:
+        connection.execute("UPDATE products SET shape = 'wrong'")
+        connection.execute("UPDATE variants SET width_mm = 1")
+    sent = len(store.requests)
+    monkeypatch.setattr(db, "PARSER_VERSION", specs.PARSER_VERSION + 1)
+
+    [row] = rows("SELECT shape, width_mm FROM products p JOIN variants v ON v.product_id = p.id")
+
+    assert tuple(row) == ("ovalada", 140)
+    assert len(store.requests) == sent
+
+
+def test_the_agent_profile_can_be_overridden(store, monkeypatch):
+    monkeypatch.setenv("MELLER_AGENT_PROFILE", "https://profile.test/agent.json")
+    cli.main(["sync"])
+    [first, *_] = store.calls("search_catalog")
+    assert first["meta"] == {"ucp-agent": {"profile": "https://profile.test/agent.json"}}
+
+
+def test_a_model_already_found_by_an_earlier_search_is_not_searched_again(store):
+    store.sell([BRIO, Pair(3, "Lentes de Sol - Zurvo Brio")])
+    cli.main(["sync"])
+    assert [call["catalog"]["query"] for call in store.calls("search_catalog")] == ["brio"]
