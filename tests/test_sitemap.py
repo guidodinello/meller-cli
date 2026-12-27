@@ -44,3 +44,10 @@ def test_an_index_without_product_files_is_an_error(store):
     store.sitemap_files = {}
     with pytest.raises(SourceError, match="no product sitemap"):
         fetch_sitemap(Client())
+
+
+def test_a_pair_listed_with_and_without_a_title_is_not_reported_as_untitled(store):
+    pair = Pair(1, "Lentes de Sol - Zurvo")
+    store.sitemap_files = {PRODUCTS_1: [Pair(1, "", handle=pair.handle)], PRODUCTS_2: [pair]}
+    sitemap = fetch_sitemap(Client())
+    assert (sitemap.untitled, len(sitemap.sunglasses)) == ([], 1)

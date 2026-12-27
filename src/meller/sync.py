@@ -7,7 +7,6 @@ first found by searching, and looked up by its stored id from then on.
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import batched
 
 from logger import get_logger
 
@@ -52,9 +51,12 @@ def sync(client: Client, connection: sqlite3.Connection) -> Summary:
     """Raises SourceError, storing nothing, when the sitemap cannot be read in full. After that,
     a stop keeps what was fetched and is reported in the summary."""
     sitemap = fetch_sitemap(client)
-    log.info("sitemap: %d sunglasses", len(sitemap.sunglasses))
-    run_id = db.start_run(connection, sitemap.sunglasses)
-    run = _Run(client, connection, run_id, sitemap.sunglasses)
+    # The sitemap still lists a pair that lost its title there: go by the title it had.
+    known_untitled = {handle: db.last_listing(connection, handle) for handle in sitemap.untitled}
+    listings = sitemap.sunglasses + [pair for pair in known_untitled.values() if pair]
+    log.info("sitemap: %d sunglasses", len(listings))
+    run_id = db.start_run(connection, listings)
+    run = _Run(client, connection, run_id, listings)
     stopped_by: SourceError | None = None
     try:
         run.fetch_all()
@@ -65,13 +67,13 @@ def sync(client: Client, connection: sqlite3.Connection) -> Summary:
         db.end_run(connection, run_id, status, str(error))
         stopped_by = error
     return Summary(
-        listed=len(sitemap.sunglasses),
+        listed=len(listings),
         fetched=db.count_fetched(connection, run_id),
         missing=[listing.title for listing in db.missing(connection, run_id)],
         gone=db.gone(connection, run_id),
         unknown_shapes=db.unknown_shapes(connection, run_id),
         unseen_sizes=run.unseen_sizes(),
-        untitled=sitemap.untitled,
+        untitled=[handle for handle, pair in known_untitled.items() if pair is None],
         requests=client.requests_sent,
         stopped_by=stopped_by,
     )
@@ -88,7 +90,7 @@ class _Run:
         self._client = client
         self._connection = connection
         self._run_id = run_id
-        self._handles = {listing.handle for listing in listings}
+        self._listings = {listing.handle: listing for listing in listings}
         self._sizes_listed: dict[str, set[str]] = {}
         self._sizes_seen: dict[str, set[str]] = {}
 
@@ -102,14 +104,15 @@ class _Run:
             self._store(lookup(self._client, ids))
             log.info("lookup %d / %d", number, len(batches))
 
-        # A stored id that no longer answers: the store may have recreated the product.
-        self._search_for([pair for pair in self._pending() if pair.handle in known])
+        # A stored id that no longer answers (the store may have recreated the product), or a
+        # size added since the last sync, whose id only a search tells.
+        self._search_for([pair for pair in self._unfinished() if pair.handle in known])
 
     def unseen_sizes(self) -> list[str]:
         return [
-            f"{title} ({label})"
-            for title, listed in sorted(self._sizes_listed.items())
-            for label in sorted(listed - self._sizes_seen[title])
+            f"{self._listings[handle].title} ({label})"
+            for handle, listed in sorted(self._sizes_listed.items())
+            for label in sorted(listed - self._sizes_seen[handle])
         ]
 
     def _search_for(self, wanted: Sequence[Listing]) -> None:
@@ -119,7 +122,7 @@ class _Run:
         handles = {pair.handle for pair in wanted}
         for model in sorted({_model(pair) for pair in wanted}):
             # Checked each time: a search also returns pairs of other models.
-            if any(_model(pair) == model for pair in self._pending() if pair.handle in handles):
+            if any(_model(pair) == model for pair in self._unfinished() if pair.handle in handles):
                 self._search(model, _MODEL_SEARCH_LIMIT, max_pages=1)
 
     def _search(self, query: str, limit: int | None = None, max_pages: int | None = None) -> None:
@@ -132,20 +135,37 @@ class _Run:
 
     def _store(self, products: Iterable[Product]) -> None:
         """The sitemap decides what belongs here: searches also return frames and other pairs."""
-        listed = [product for product in products if product.handle in self._handles]
+        listed = [product for product in products if product.handle in self._listings]
         db.store_products(self._connection, self._run_id, listed)
         for product in listed:
             seen = {variant.label for variant in product.variants if variant.label}
-            self._sizes_listed.setdefault(product.title, set()).update(product.size_labels)
-            self._sizes_seen.setdefault(product.title, set()).update(seen)
+            self._sizes_listed.setdefault(product.handle, set()).update(product.size_labels)
+            self._sizes_seen.setdefault(product.handle, set()).update(seen)
 
     def _pending(self) -> list[Listing]:
         return db.missing(self._connection, self._run_id)
+
+    def _unfinished(self) -> list[Listing]:
+        """The pairs not fetched, and those with a listed size that did not come."""
+        lacking = [
+            self._listings[handle]
+            for handle, listed in self._sizes_listed.items()
+            if listed - self._sizes_seen[handle]
+        ]
+        return self._pending() + lacking
 
 
 def _model(pair: Listing) -> str:
     return parse_specs(pair.title, "").model.lower()
 
 
-def _id_batches(ids_by_pair: Iterable[list[str]]) -> Iterator[tuple[str, ...]]:
-    return batched((*ids for ids in ids_by_pair), LOOKUP_LIMIT, strict=False)
+def _id_batches(ids_by_pair: Iterable[list[str]]) -> Iterator[list[str]]:
+    """Never splits a pair: with half its sizes a pair would count as fetched if the sync stops."""
+    batch: list[str] = []
+    for ids in ids_by_pair:
+        if batch and len(batch) + len(ids) > LOOKUP_LIMIT:
+            yield batch
+            batch = []
+        batch += ids[:LOOKUP_LIMIT]
+    if batch:
+        yield batch

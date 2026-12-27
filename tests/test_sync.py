@@ -248,3 +248,100 @@ def test_a_model_already_found_by_an_earlier_search_is_not_searched_again(store)
     store.sell([BRIO, Pair(3, "Lentes de Sol - Zurvo Brio")])
     cli.main(["sync"])
     assert [call["catalog"]["query"] for call in store.calls("search_catalog")] == ["brio"]
+
+
+def test_a_renamed_pair_this_run_did_not_reach_is_missing_but_not_gone(store, capsys):
+    store.sell([ZURVO, BRIO])
+    cli.main(["sync"])
+    capsys.readouterr()
+    store.sell([ZURVO, Pair(BRIO.id, BRIO.title, handle="another-handle")])
+    refuse_calls_after(store, allowed=0)
+
+    assert cli.main(["sync"]) == 3
+
+    out = capsys.readouterr().out
+    assert BRIO.title in out.partition("missing from this sync")[2].partition("gone")[0]
+    assert "gone since the previous sync: 0\n" in out
+
+
+def test_a_renamed_pair_the_previous_run_did_not_reach_is_not_gone(store, capsys):
+    store.sell([BRIO])
+    refuse_calls_after(store, allowed=0)
+    cli.main(["sync"])
+    capsys.readouterr()
+    store.sell([Pair(BRIO.id, BRIO.title, handle="another-handle")])
+    store.intercept = lambda url, call: None
+
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert "stored by this sync: 1\n" in out
+    assert "gone since the previous sync: 0\n" in out
+
+
+def test_a_size_added_later_is_searched_for_once_and_then_looked_up(store):
+    store.sell([Pair(1, ZURVO.title, stock={"S": True})])
+    cli.main(["sync"])
+    store.sell([Pair(1, ZURVO.title, stock={"S": True, "L": False})])
+    cli.main(["sync"])
+    searches = len(store.calls("search_catalog"))
+    cli.main(["sync"])
+
+    found = rows(
+        "SELECT run_id, label, available FROM variants v "
+        "JOIN observations o ON o.variant_id = v.id ORDER BY run_id, label"
+    )
+    assert [tuple(row) for row in found] == [
+        (1, "S", 1),
+        (2, "L", 0),
+        (2, "S", 1),
+        (3, "L", 0),
+        (3, "S", 1),
+    ]
+    assert searches == 2  # one to find the pair, one for its new size
+    assert len(store.calls("search_catalog")) == searches
+
+
+def test_the_sizes_of_a_pair_are_never_split_between_two_lookups(store):
+    two_sizes = Pair(10, "Lentes de Sol - Zurvo Olive", stock={"S": True, "L": True})
+    store.sell([*many_pairs(9), two_sizes])
+    cli.main(["sync"])
+    cli.main(["sync"])
+
+    asked = [call["catalog"]["ids"] for call in store.calls("lookup_catalog")]
+    assert [len(ids) for ids in asked] == [9, 2]
+    assert asked[1] == [two_sizes.variant_gid("S"), two_sizes.variant_gid("L")]
+
+
+def test_a_stored_pair_that_loses_its_sitemap_title_is_still_listed(store, capsys):
+    store.sell([ZURVO, BRIO])
+    cli.main(["sync"])
+    capsys.readouterr()
+    store.sitemap_files = {PRODUCTS_1: [ZURVO, Pair(BRIO.id, "", handle=BRIO.handle)]}
+    cli.main(["sync"])
+
+    out = capsys.readouterr().out
+    assert "stored by this sync: 2\n" in out
+    assert "gone since the previous sync: 0\n" in out
+    assert "without a title" not in out  # its title is known from before
+
+
+def test_a_departure_first_seen_by_a_killed_sync_is_reported_by_the_next(store, capsys):
+    store.sell([ZURVO, BRIO])
+    cli.main(["sync"])
+    store.sell([ZURVO])
+
+    def kill(url, call):
+        if call:
+            raise KeyboardInterrupt
+
+    store.intercept = kill
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["sync"])
+    store.intercept = lambda url, call: None
+    capsys.readouterr()
+
+    cli.main(["sync"])
+
+    assert f"gone since the previous sync: 1\n  {BRIO.title}\n" in capsys.readouterr().out
+    assert run_statuses() == ["complete", "running", "complete"]

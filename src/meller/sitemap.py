@@ -58,7 +58,9 @@ def fetch_sitemap(client: Client) -> Sitemap:
                 sunglasses[handle] = Listing(handle, title)
     if not sunglasses:
         raise SourceError("the product sitemap lists no sunglasses")
-    return Sitemap(list(sunglasses.values()), untitled)
+    return Sitemap(
+        list(sunglasses.values()), [handle for handle in untitled if handle not in sunglasses]
+    )
 
 
 def is_sunglasses(title: str) -> bool:

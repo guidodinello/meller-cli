@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 # Raise it when the rules below change: opening the database then reparses the stored texts.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 
 class Shape(StrEnum):
@@ -93,6 +93,10 @@ _MILLIMETRES = r"\W{0,5}(\d{2,3})(?=\s*mm|(?![.,]\d)\W|$)"
 _WIDTH = re.compile(rf"\b(?:ancho|frontal){_MILLIMETRES}", re.I)
 _HEIGHT = re.compile(rf"\b(?:altura|alto){_MILLIMETRES}", re.I)
 _TEMPLE = re.compile(rf"\b(?:patillas?|profundidad){_MILLIMETRES}", re.I)
+_MEASURE_STARTS = [
+    re.compile(rf"\b(?:{names})\W{{0,5}}\d", re.I)
+    for names in ("ancho|frontal", "altura|alto", "patillas?|profundidad")
+]
 
 
 def parse_specs(title: str, description: str) -> Specs:
@@ -144,6 +148,8 @@ def _sizes(spec_list: str) -> dict[str | None, Size]:
 
 
 def _size(text: str) -> Size:
+    if any(len(start.findall(text)) > 1 for start in _MEASURE_STARTS):
+        return Size()  # two sizes that no label tells apart
     width, height, temple = (_first(p, text) for p in (_WIDTH, _HEIGHT, _TEMPLE))
     return Size(
         int(width) if width else None,

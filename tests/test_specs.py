@@ -98,3 +98,12 @@ def test_a_number_glued_to_something_else_is_unknown_not_cut(number, label, expe
     measures = {"Frontal": "145 mm", "Alto": "44mm", "Patillas": "150"} | {label: number}
     text = ", ".join(f"{name}: {value}" for name, value in measures.items())
     assert specs(f"Protección UV: 400 Medidas: {text}. Forma: Ovalada").size_for(None) == expected
+
+
+@pytest.mark.parametrize("first_width", ["136mm", "13Omm"])
+def test_two_sets_of_measures_without_labels_are_unknown(first_width):
+    parsed = specs(
+        f"Protección UV: 400 Medidas: Ancho: {first_width}, altura: 42mm "
+        "Ancho: 141mm, altura: 46mm, Patillas: 145 mm Forma: Ovalada"
+    )
+    assert parsed.size_for("S") == parsed.size_for("L") == Size()

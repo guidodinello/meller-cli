@@ -193,6 +193,14 @@ def known_ids(connection: sqlite3.Connection) -> dict[str, list[str]]:
     return ids
 
 
+def last_listing(connection: sqlite3.Connection, handle: str) -> Listing | None:
+    """The pair as a sitemap last named it, or None when it was never listed as sunglasses."""
+    row = connection.execute(
+        "SELECT title FROM listings WHERE handle = ? ORDER BY run_id DESC LIMIT 1", (handle,)
+    ).fetchone()
+    return None if row is None else Listing(handle, row["title"])
+
+
 def missing(connection: sqlite3.Connection, run_id: int) -> list[Listing]:
     """The pairs in the run's sitemap that it did not fetch."""
     rows = connection.execute(
@@ -210,19 +218,25 @@ def count_fetched(connection: sqlite3.Connection, run_id: int) -> int:
 
 def gone(connection: sqlite3.Connection, run_id: int) -> list[str]:
     """Titles that left the sitemap since the previous run. A product that only changed handle
-    is not gone, and neither is one that this run listed but did not reach."""
+    is not gone, and neither is one that this run listed but did not reach.
+
+    A killed run is skipped: it printed no summary, so nobody was told what had left by then.
+    """
     rows = connection.execute(
         """
         SELECT old.title FROM listings old
-        WHERE old.run_id = (SELECT max(run_id) FROM runs WHERE run_id < :run)
+        WHERE old.run_id = (
+            SELECT max(run_id) FROM runs WHERE run_id < :run AND status != :running
+          )
           AND NOT EXISTS (
             SELECT 1 FROM listings new
             WHERE new.run_id = :run
-              AND (new.handle = old.handle OR new.product_id = old.product_id)
+              AND (new.handle = old.handle OR new.title = old.title
+                   OR new.product_id = old.product_id)
           )
         ORDER BY old.title
         """,
-        {"run": run_id},
+        {"run": run_id, "running": RunStatus.RUNNING},
     )
     return [row["title"] for row in rows]
 
