@@ -1,16 +1,75 @@
 """`meller` command line: browse Meller Uruguay's sunglasses by size, shape and colour."""
 
 import argparse
+import sqlite3
+import sys
 from collections.abc import Sequence
 from importlib.metadata import version
 
+from logger import get_logger, init_logging
+
+from .db import connect, db_path
+from .http import Client, RefusedError, SourceError
+from .sync import Summary, sync
+
+log = get_logger("meller")
+
+_EXIT_ERROR = 1
+_EXIT_REFUSED = 3
+
 
 def main(argv: Sequence[str] | None = None) -> int:
-    _parser().parse_args(argv)
-    return 0
+    args = _parser().parse_args(argv)
+    # stderr: stdout carries the results and must stay clean.
+    init_logging(stream=sys.stderr)
+    try:
+        return args.run(args)
+    except SourceError as error:
+        return _report(error)
+    except sqlite3.Error as error:
+        log.error("database error: %s", error)
+    return _EXIT_ERROR
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meller", description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('meller-cli')}")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+    sync_ = commands.add_parser("sync", help="download the sunglasses into the local database")
+    sync_.set_defaults(run=_sync)
     return parser
+
+
+def _sync(_args: argparse.Namespace) -> int:
+    summary = sync(Client(), connect(db_path()))
+    _print_summary(summary)
+    return _report(summary.stopped_by) if summary.stopped_by else 0
+
+
+def _report(error: SourceError) -> int:
+    if isinstance(error, RefusedError):
+        log.error("the store refused the request: %s. Wait before trying again.", error)
+        return _EXIT_REFUSED
+    log.error("could not read the store: %s", error)
+    return _EXIT_ERROR
+
+
+def _print_summary(summary: Summary) -> None:
+    state = "INCOMPLETE" if summary.stopped_by else "complete"
+    shapes = [f"{title}: {text or 'not stated'}" for title, text in summary.unknown_shapes]
+    print(f"sync {state}, {summary.requests} requests")
+    print(f"sunglasses in the sitemap: {summary.listed}")
+    print(f"stored by this sync: {summary.fetched}")
+    _print_names("missing from this sync", summary.missing)
+    _print_names("gone since the previous sync", summary.gone)
+    _print_names("unknown shape", shapes)
+    if summary.unseen_sizes:
+        _print_names("sizes without stock data", summary.unseen_sizes)
+    if summary.untitled:
+        _print_names("products without a title, not classified", summary.untitled)
+
+
+def _print_names(label: str, names: Sequence[str]) -> None:
+    print(f"{label}: {len(names)}")
+    for name in names:
+        print(f"  {name}")
