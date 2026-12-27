@@ -83,3 +83,18 @@ def test_two_sizes_are_told_apart_by_label():
 
 def test_missing_measures_are_unknown():
     assert specs("Protección UV: 400 Forma: Ovalada").size_for(None) == Size()
+
+
+@pytest.mark.parametrize("number", ["11O mm", "1450 mm", "14.5 mm", "145cm"])
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Frontal", Size(None, 44, 150)),
+        ("Alto", Size(145, None, 150)),
+        ("Patillas", Size(145, 44, None)),
+    ],
+)
+def test_a_number_glued_to_something_else_is_unknown_not_cut(number, label, expected):
+    measures = {"Frontal": "145 mm", "Alto": "44mm", "Patillas": "150"} | {label: number}
+    text = ", ".join(f"{name}: {value}" for name, value in measures.items())
+    assert specs(f"Protección UV: 400 Medidas: {text}. Forma: Ovalada").size_for(None) == expected

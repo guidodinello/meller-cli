@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 # Raise it when the rules below change: opening the database then reparses the stored texts.
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 
 
 class Shape(StrEnum):
@@ -88,9 +88,11 @@ _CATEGORY = re.compile(r"categor[ií]a\W*(\d)", re.I)
 _POLARIZED = re.compile(r"polarizad", re.I)
 _NOT_POLARIZED = re.compile(r"\b(?:no|sin)\b[^.]{0,20}polariza", re.I)
 _SIZE_LABEL = re.compile(r"\b([A-Z]{1,3})\s*[-:]\s*(?=(?i:ancho|frontal))")
-_WIDTH = re.compile(r"\b(?:ancho|frontal)\W{0,5}(\d{2,3})", re.I)
-_HEIGHT = re.compile(r"\b(?:altura|alto)\W{0,5}(\d{2,3})", re.I)
-_TEMPLE = re.compile(r"\b(?:patillas?|profundidad)\W{0,5}(\d{2,3})", re.I)
+# The whole number or nothing: "11O mm", with a letter O, is unknown rather than 11.
+_MILLIMETRES = r"\W{0,5}(\d{2,3})(?=\s*mm|(?![.,]\d)\W|$)"
+_WIDTH = re.compile(rf"\b(?:ancho|frontal){_MILLIMETRES}", re.I)
+_HEIGHT = re.compile(rf"\b(?:altura|alto){_MILLIMETRES}", re.I)
+_TEMPLE = re.compile(rf"\b(?:patillas?|profundidad){_MILLIMETRES}", re.I)
 
 
 def parse_specs(title: str, description: str) -> Specs:
