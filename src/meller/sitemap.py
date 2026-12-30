@@ -34,8 +34,8 @@ class Sitemap:
 
 
 def fetch_sitemap(client: Client) -> Sitemap:
-    """Read every product file in the index. Any unreadable one is an error: a partial list
-    would make the pairs of the missing file look gone."""
+    """Read every product file in the index. An unreadable or empty one is an error: a partial
+    list would make the pairs of the missing file look gone."""
     index = _parse(client.get(SITEMAP_URL), SITEMAP_URL)
     files = [
         url for url in _texts(index, "s:sitemap/s:loc") if _PRODUCT_FILE.search(urlsplit(url).path)
@@ -46,16 +46,20 @@ def fetch_sitemap(client: Client) -> Sitemap:
     sunglasses: dict[str, Listing] = {}
     untitled: list[str] = []
     for file_url in files:
+        products = 0
         for entry in _parse(client.get(file_url), file_url).iterfind("s:url", _NS):
             path = urlsplit(entry.findtext("s:loc", "", _NS).strip()).path
             if not path.startswith(_PRODUCT_PATH):
                 continue
+            products += 1
             handle = unquote(path.removeprefix(_PRODUCT_PATH))
             title = " ".join(entry.findtext("image:image/image:title", "", _NS).split())
             if not title:
                 untitled.append(handle)
             elif is_sunglasses(title):
                 sunglasses[handle] = Listing(handle, title)
+        if not products:
+            raise SourceError(f"{file_url} lists no products")
     if not sunglasses:
         raise SourceError("the product sitemap lists no sunglasses")
     return Sitemap(

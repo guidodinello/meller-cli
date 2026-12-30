@@ -34,8 +34,22 @@ def test_a_product_without_a_title_is_reported(store):
     assert fetch_sitemap(Client()).untitled == ["mystery"]
 
 
+def test_a_product_file_without_products_is_an_error(store):
+    store.sitemap_files = {PRODUCTS_1: [Pair(1, "Lentes de Sol - Zurvo")], PRODUCTS_2: []}
+    with pytest.raises(SourceError, match=r"sitemap_products_2.* lists no products"):
+        fetch_sitemap(Client())
+
+
+def test_a_product_file_without_sunglasses_is_accepted(store):
+    store.sitemap_files = {
+        PRODUCTS_1: [Pair(1, "Lentes de Sol - Zurvo")],
+        PRODUCTS_2: [Pair(3, "Armazón de Receta - Nilo")],
+    }
+    assert titles(store) == ["Lentes de Sol - Zurvo"]
+
+
 def test_a_sitemap_without_sunglasses_is_an_error(store):
-    store.sitemap_files = {PRODUCTS_1: []}
+    store.sitemap_files = {PRODUCTS_1: [Pair(3, "Armazón de Receta - Nilo")]}
     with pytest.raises(SourceError, match="no sunglasses"):
         fetch_sitemap(Client())
 

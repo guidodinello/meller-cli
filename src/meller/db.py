@@ -131,8 +131,11 @@ def store_products(
     now = _now()
     with connection:
         for product in products:
-            specs = parse_specs(product.title, product.description)
-            _upsert_product(connection, product, specs, now)
+            description = product.description
+            if description is None:
+                description = _stored_description(connection, product.id)
+            specs = parse_specs(product.title, description)
+            _upsert_product(connection, product, description, specs, now)
             for variant in product.variants:
                 size = specs.size_for(variant.label)
                 connection.execute(
@@ -142,7 +145,7 @@ def store_products(
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (id) DO UPDATE SET
                         product_id = excluded.product_id, label = excluded.label,
-                        sku = excluded.sku, width_mm = excluded.width_mm,
+                        sku = coalesce(excluded.sku, variants.sku), width_mm = excluded.width_mm,
                         height_mm = excluded.height_mm, temple_mm = excluded.temple_mm
                     """,
                     (
@@ -254,19 +257,29 @@ def unknown_shapes(connection: sqlite3.Connection, run_id: int) -> list[tuple[st
     return [(row["title"], row["shape_text"]) for row in rows]
 
 
+def _stored_description(connection: sqlite3.Connection, product_id: str) -> str:
+    """The text to parse when an answer has none: the stored one, "" for a new product."""
+    row = connection.execute(
+        "SELECT description FROM products WHERE id = ?", (product_id,)
+    ).fetchone()
+    return "" if row is None else row["description"]
+
+
 def _upsert_product(
-    connection: sqlite3.Connection, product: Product, specs: Specs, now: str
+    connection: sqlite3.Connection, product: Product, description: str, specs: Specs, now: str
 ) -> None:
     values = {
         "id": product.id,
         "handle": product.handle,
         "title": product.title,
         "url": product.url,
-        "image_url": product.image_url,
+        "image_url": None if product.image_url == "" else product.image_url,
+        "has_image": product.image_url is not None,
         "tags": _json(product.tags or []),
         "has_tags": product.tags is not None,
-        "collections": _json(product.collections),
-        "description": product.description,
+        "collections": _json(product.collections or []),
+        "has_collections": product.collections is not None,
+        "description": description,
         "now": now,
     } | _spec_values(specs)
     connection.execute(
@@ -280,9 +293,12 @@ def _upsert_product(
                 :polarized, :lens_category, :lens_colour, :frame_colour, :now, :now)
         ON CONFLICT (id) DO UPDATE SET
             handle = excluded.handle, title = excluded.title, url = excluded.url,
-            image_url = excluded.image_url,
+            image_url = CASE WHEN :has_image THEN excluded.image_url ELSE products.image_url END,
             tags = CASE WHEN :has_tags THEN excluded.tags ELSE products.tags END,
-            collections = excluded.collections, description = excluded.description,
+            collections = CASE
+                WHEN :has_collections THEN excluded.collections ELSE products.collections
+            END,
+            description = excluded.description,
             parser_version = excluded.parser_version, model = excluded.model,
             name_colour = excluded.name_colour, shape = excluded.shape,
             shape_text = excluded.shape_text, prose_shapes = excluded.prose_shapes,
