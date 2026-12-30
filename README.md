@@ -15,7 +15,8 @@ uv run meller sync   # download every pair of sunglasses, about 2 minutes
 ```
 
 `sync` prints how many pairs the store lists, how many it stored, and by name the ones it could
-not fetch, the ones that left the store and the ones whose shape it does not know.
+not fetch, the ones that left the store, the ones it cannot yet tell have left, the ones no longer
+titled as sunglasses and the ones whose shape it does not know.
 
 Exit codes: `0` ok, `1` error (network, unexpected answer, database), `3` the store refused the
 request.
@@ -32,11 +33,29 @@ The database lives at `~/.local/share/meller/meller.db` (override with `MELLER_D
 
 ## Where the data comes from
 
-- **The product sitemap** says which sunglasses exist. A pair is gone when it leaves the sitemap,
-  not when a sync fails to reach it.
+- **The product sitemap** says which sunglasses exist: every product titled "Lentes de Sol", and
+  every pair listed before, whatever its title says now. A sitemap that titles nothing so is an
+  error, and nothing is stored.
 - **The store's public catalog API** (`/api/ucp/mcp`, Shopify's Storefront Catalog MCP) gives
   descriptions, prices and stock. It cannot look a pair up by URL, so a new pair is found by
   searching and looked up by its id from then on.
+
+## When a pair is gone
+
+A pair is gone when it leaves the sitemap, not when a sync fails to reach it. A pair with a new
+handle and a new title is recognised by its product id. A killed sync printed no summary, so
+nothing is compared with it. A departure is reported by one sync, and waits while there is a doubt:
+
+- **A suspicious fall**, at least 10 pairs and at least 10% of the previous sync's leaving at once:
+  the sync is saved with a warning and marks them as not certain. A sync 3 days or more later that
+  still lacks them reports them as gone.
+- **A new pair without an id** may be the absent one under another name. The doubt ends when the
+  new pair is fetched, or when a complete sync 3 days or more after the departure still cannot.
+
+It can still be wrong: a pair that gets a new handle and a title that is not sunglasses in the same
+change is reported as gone, as is one the store never returned that changes both handle and title,
+and every pair of a sitemap that stays broken for 3 days. And if two pairs share a title and one
+leaves, that departure is never reported.
 
 ## Limits
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from logger import get_logger
 
-from . import db
+from . import db, presence
 from .catalog import LOOKUP_LIMIT, Product, lookup, search
 from .http import Client, RefusedError, SourceError
 from .sitemap import Listing, fetch_sitemap
@@ -40,6 +40,8 @@ class Summary:
     fetched: int
     missing: list[str]
     gone: list[str]
+    held: list[presence.Held]  # not in the sitemap, but not certain to be gone
+    retitled: list[tuple[str, str]]  # old and new title, no longer titled as sunglasses
     unknown_shapes: list[tuple[str, str | None]]
     unseen_sizes: list[str]  # sizes the store lists whose stock did not come
     untitled: list[str]
@@ -50,10 +52,12 @@ class Summary:
 def sync(client: Client, connection: sqlite3.Connection) -> Summary:
     """Raises SourceError, storing nothing, when the sitemap cannot be read in full. After that,
     a stop keeps what was fetched and is reported in the summary."""
-    sitemap = fetch_sitemap(client)
-    # The sitemap still lists a pair that lost its title there: go by the title it had.
-    known_untitled = {handle: db.last_listing(connection, handle) for handle in sitemap.untitled}
-    listings = sitemap.sunglasses + [pair for pair in known_untitled.values() if pair]
+    entries = fetch_sitemap(client)
+    # On the titles as they are now: the pairs listed before would hide a sitemap that names none.
+    if not any(presence.is_sunglasses(entry.title) for entry in entries):
+        raise SourceError("the product sitemap lists no sunglasses")
+    sitemap = presence.classify(entries, db.last_titles(connection))
+    listings = sitemap.listings
     log.info("sitemap: %d sunglasses", len(listings))
     run_id = db.start_run(connection, listings)
     run = _Run(client, connection, run_id, listings)
@@ -66,14 +70,17 @@ def sync(client: Client, connection: sqlite3.Connection) -> Summary:
         status = db.RunStatus.BLOCKED if refused else db.RunStatus.FAILED
         db.end_run(connection, run_id, status, str(error))
         stopped_by = error
+    report = presence.replay(db.history(connection))
     return Summary(
         listed=len(listings),
         fetched=db.count_fetched(connection, run_id),
         missing=[listing.title for listing in db.missing(connection, run_id)],
-        gone=db.gone(connection, run_id),
+        gone=report.gone,
+        held=report.held,
+        retitled=sitemap.retitled,
         unknown_shapes=db.unknown_shapes(connection, run_id),
         unseen_sizes=run.unseen_sizes(),
-        untitled=[handle for handle, pair in known_untitled.items() if pair is None],
+        untitled=sitemap.untitled,
         requests=client.requests_sent,
         stopped_by=stopped_by,
     )
