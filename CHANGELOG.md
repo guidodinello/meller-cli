@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A photo, collections, description or SKU missing from an answer no longer erases the stored one,
   nor the shape and measures read from the description.
 - One product that cannot be read or saved no longer ends the sync, nor blocks the later ones.
-  It is named with the reason and stays missing, and the rest are stored. A value of the wrong
-  type no longer ends in a traceback or a database error.
+  It is named with the reason, nothing of that answer is stored, and the rest are. A value of the
+  wrong type no longer ends in a traceback or a database error, and a `url` or `tags` of the wrong
+  type is no longer stored.
 - A pair with no sizes is no longer counted as stored.
 - A price that is not a whole number of cents is rejected, not stored 100 times too small.
 - A sync that still lacks 90% or more of the pairs, after the broad searches or at the end, is

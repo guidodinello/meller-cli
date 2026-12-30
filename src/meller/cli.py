@@ -75,6 +75,9 @@ def _print_summary(summary: Summary) -> None:
     _print_names("unknown shape", shapes)
     if summary.unseen_sizes:
         _print_names("sizes without stock data", summary.unseen_sizes)
+    if summary.rejected_stored:
+        stored = [f"{title}: {why}" for title, why in summary.rejected_stored]
+        _print_names("stored, but with a rejected answer", stored)
     if summary.untitled:
         _print_names("products without a title, not classified", summary.untitled)
 

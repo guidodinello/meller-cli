@@ -23,7 +23,7 @@ DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "meller" / "meller.db"
 
 class RunStatus(StrEnum):
     RUNNING = "running"  # also what a killed sync leaves behind
-    COMPLETE = "complete"  # every pair was asked for; a few may not have come, or were rejected
+    COMPLETE = "complete"  # every pair was asked for, and under 90% of them are still missing
     BLOCKED = "blocked"  # the store refused
     FAILED = "failed"  # the store could not be read, or too much of it did not come
 

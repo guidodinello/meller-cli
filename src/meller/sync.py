@@ -43,6 +43,7 @@ class Summary:
     listed: int
     fetched: int
     missing: list[tuple[str, str | None]]  # title, and why it was rejected if it was
+    rejected_stored: list[tuple[str, str]]  # title and reason: another answer for it was stored
     gone: list[str]
     held: list[presence.Held]  # not in the sitemap, but not certain to be gone
     retitled: list[tuple[str, str]]  # old and new title, no longer titled as sunglasses
@@ -74,7 +75,7 @@ def sync(client: Client, connection: sqlite3.Connection) -> Summary:
         status = db.RunStatus.BLOCKED if refused else db.RunStatus.FAILED
         db.end_run(connection, run_id, status, str(error))
         stopped_by = error
-    report = presence.replay(db.history(connection))
+    report = presence.replay(db.history(connection), run.rejected_ids)
     return Summary(
         listed=len(listings),
         fetched=db.count_fetched(connection, run_id),
@@ -82,6 +83,7 @@ def sync(client: Client, connection: sqlite3.Connection) -> Summary:
             (listing.title, run.rejection(listing.handle))
             for listing in db.missing(connection, run_id)
         ],
+        rejected_stored=run.rejected_though_stored(),
         gone=report.gone,
         held=report.held,
         retitled=sitemap.retitled,
@@ -108,6 +110,7 @@ class _Run:
         self._sizes_listed: dict[str, set[str]] = {}
         self._sizes_seen: dict[str, set[str]] = {}
         self._rejected: dict[str, str] = {}  # reason, by handle
+        self.rejected_ids: set[str] = set()  # of the listed pairs, when the answer had one
 
     def fetch_all(self) -> None:
         known = db.known_ids(self._connection)
@@ -133,6 +136,14 @@ class _Run:
     def rejection(self, handle: str) -> str | None:
         return self._rejected.get(handle)
 
+    def rejected_though_stored(self) -> list[tuple[str, str]]:
+        pending = {pair.handle for pair in self._pending()}
+        return sorted(
+            (self._listings[handle].title, reason)
+            for handle, reason in self._rejected.items()
+            if handle not in pending
+        )
+
     def unseen_sizes(self) -> list[str]:
         return [
             f"{self._listings[handle].title} ({label})"
@@ -141,11 +152,7 @@ class _Run:
         ]
 
     def _search_for(self, wanted: Sequence[Listing]) -> bool:
-        """False: so much was missing after the broad searches that none by model was made.
-
-        A rejected pair is not searched for: the store did answer for it.
-        """
-        wanted = [pair for pair in wanted if pair.handle not in self._rejected]
+        """False: so much was missing after the broad searches that none by model was made."""
         if len({_model(pair) for pair in wanted}) > len(BROAD_QUERIES):
             for query in BROAD_QUERIES:
                 self._search(query)
@@ -154,11 +161,7 @@ class _Run:
         handles = {pair.handle for pair in wanted}
         for model in sorted({_model(pair) for pair in wanted}):
             # Checked each time: a search also returns pairs of other models.
-            if any(
-                _model(pair) == model
-                for pair in self._unfinished()
-                if pair.handle in handles and pair.handle not in self._rejected
-            ):
+            if any(_model(pair) == model for pair in self._unfinished() if pair.handle in handles):
                 self._search(model, _MODEL_SEARCH_LIMIT, max_pages=1)
         return True
 
@@ -183,7 +186,7 @@ class _Run:
             if rejected.handle is None:
                 log.warning("rejected a product without a readable handle: %s", rejected.reason)
             elif rejected.handle in self._listings:
-                self._rejected[rejected.handle] = rejected.reason
+                self._reject(rejected.handle, rejected.id, rejected.reason)
         for product in answer.products:
             if product.handle not in self._listings:
                 continue
@@ -200,24 +203,30 @@ class _Run:
                 sqlite3.ProgrammingError,
             ) as error:
                 # Cut short: a UnicodeEncodeError carries the whole text it failed on.
-                self._rejected[product.handle] = repr(error)[:MAX_REASON]
+                self._reject(product.handle, product.id, repr(error)[:MAX_REASON])
                 continue
             # Seen first: unseen_sizes() reads it for every handle in _sizes_listed.
             self._sizes_seen.setdefault(product.handle, set()).update(seen)
             self._sizes_listed.setdefault(product.handle, set()).update(listed)
-            self._rejected.pop(product.handle, None)
+
+    def _reject(self, handle: str, product_id: object, reason: str) -> None:
+        self._rejected[handle] = reason
+        if isinstance(product_id, str):  # the id itself can be what could not be saved
+            self.rejected_ids.add(product_id)
 
     def _pending(self) -> list[Listing]:
         return db.missing(self._connection, self._run_id)
 
     def _unfinished(self) -> list[Listing]:
-        """The pairs not fetched, and those with a listed size that did not come."""
+        """The pairs to search for: those not fetched, and those with a listed size that did not
+        come. One not fetched whose answer was rejected is left out: the store did answer for it.
+        """
         lacking = [
             self._listings[handle]
             for handle, listed in self._sizes_listed.items()
             if listed - self._sizes_seen[handle]
         ]
-        return self._pending() + lacking
+        return [pair for pair in self._pending() if pair.handle not in self._rejected] + lacking
 
 
 def _model(pair: Listing) -> str:

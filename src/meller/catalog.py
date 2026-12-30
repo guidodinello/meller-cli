@@ -62,6 +62,7 @@ class Product:
 @dataclass(frozen=True, slots=True)
 class Rejected:
     handle: str | None  # None: the answer has no readable one
+    id: str | None  # None: the same
     reason: str
 
 
@@ -142,12 +143,17 @@ def _products(content: dict[str, Any]) -> Answer:
             ValueError,  # raised here, with a message of our own
             OverflowError,  # an integer too large to divide
         ) as error:
-            handle = raw.get("handle") if isinstance(raw, dict) else None
             reason = str(error) if isinstance(error, ValueError) else repr(error)
             answer.rejected.append(
-                Rejected(handle if isinstance(handle, str) else None, reason[:MAX_REASON])
+                Rejected(_text(raw, "handle"), _text(raw, "id"), reason[:MAX_REASON])
             )
     return answer
+
+
+def _text(raw: object, key: str) -> str | None:
+    """What can still be read of a rejected product."""
+    value = raw.get(key) if isinstance(raw, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def _product(raw: dict[str, Any]) -> Product:
@@ -159,6 +165,12 @@ def _product(raw: dict[str, Any]) -> Product:
     handle = raw["handle"]
     if not isinstance(handle, str):
         raise ValueError(f"handle {handle!r} is not a text")
+    url = raw["url"]
+    if not isinstance(url, str):
+        raise ValueError(f"url {url!r} is not a text")
+    tags = raw.get("tags")
+    if tags is not None and not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):
+        raise ValueError(f"tags {tags!r} are not a list of texts")
     variants = [_variant(variant) for variant in raw["variants"]]
     if not variants:
         raise ValueError("no sizes")
@@ -166,10 +178,10 @@ def _product(raw: dict[str, Any]) -> Product:
         id=raw["id"],
         handle=handle,
         title=" ".join(raw["title"].split()),
-        url=raw["url"],
+        url=url,
         description=None if description is None else description or "",
         image_url=None if media is None else media[0]["url"] if media else "",
-        tags=raw.get("tags"),
+        tags=tags,
         collections=(
             None if collections is None else [each["handle"] for each in collections or []]
         ),
