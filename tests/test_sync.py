@@ -493,6 +493,8 @@ def test_a_new_title_is_parsed_even_when_the_description_is_missing(store):
         (("variants", 0, "sku"), ["x"]),
         (("variants", 0, "price", "currency"), None),
         (("variants", 0, "availability", "available"), None),
+        (("variants", 0, "sku"), 10**20),  # OverflowError
+        (("url",), "https://melleruruguay.com/\ud800"),  # UnicodeEncodeError
     ],
 )
 def test_a_wrong_type_in_a_product_is_a_clean_error(store, capsys, path, value):
