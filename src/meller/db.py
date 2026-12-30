@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .catalog import Product
+from .presence import Listed, Run
 from .sitemap import Listing
 from .specs import PARSER_VERSION, Specs, parse_specs
 
@@ -196,12 +197,29 @@ def known_ids(connection: sqlite3.Connection) -> dict[str, list[str]]:
     return ids
 
 
-def last_listing(connection: sqlite3.Connection, handle: str) -> Listing | None:
-    """The pair as a sitemap last named it, or None when it was never listed as sunglasses."""
-    row = connection.execute(
-        "SELECT title FROM listings WHERE handle = ? ORDER BY run_id DESC LIMIT 1", (handle,)
-    ).fetchone()
-    return None if row is None else Listing(handle, row["title"])
+def last_titles(connection: sqlite3.Connection) -> dict[str, str]:
+    """Every handle ever listed, with the title the latest sync gave it."""
+    rows = connection.execute("SELECT handle, title FROM listings ORDER BY run_id")
+    return {row["handle"]: row["title"] for row in rows}
+
+
+def history(connection: sqlite3.Connection) -> list[Run]:
+    """Every sync and what it listed, oldest first."""
+    listings: dict[int, list[Listed]] = {}
+    for row in connection.execute(
+        "SELECT run_id, handle, title, product_id FROM listings ORDER BY run_id, handle"
+    ):
+        listed = Listed(row["handle"], row["title"], row["product_id"])
+        listings.setdefault(row["run_id"], []).append(listed)
+    return [
+        Run(
+            started_at=datetime.fromisoformat(row["started_at"]),
+            killed=row["status"] == RunStatus.RUNNING,
+            complete=row["status"] == RunStatus.COMPLETE,
+            listings=listings.get(row["run_id"], []),
+        )
+        for row in connection.execute("SELECT run_id, started_at, status FROM runs ORDER BY run_id")
+    ]
 
 
 def missing(connection: sqlite3.Connection, run_id: int) -> list[Listing]:
@@ -217,31 +235,6 @@ def count_fetched(connection: sqlite3.Connection, run_id: int) -> int:
     return connection.execute(
         "SELECT count(product_id) FROM listings WHERE run_id = ?", (run_id,)
     ).fetchone()[0]
-
-
-def gone(connection: sqlite3.Connection, run_id: int) -> list[str]:
-    """Titles that left the sitemap since the previous run. A product that only changed handle
-    is not gone, and neither is one that this run listed but did not reach.
-
-    A killed run is skipped: it printed no summary, so nobody was told what had left by then.
-    """
-    rows = connection.execute(
-        """
-        SELECT old.title FROM listings old
-        WHERE old.run_id = (
-            SELECT max(run_id) FROM runs WHERE run_id < :run AND status != :running
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM listings new
-            WHERE new.run_id = :run
-              AND (new.handle = old.handle OR new.title = old.title
-                   OR new.product_id = old.product_id)
-          )
-        ORDER BY old.title
-        """,
-        {"run": run_id, "running": RunStatus.RUNNING},
-    )
-    return [row["title"] for row in rows]
 
 
 def unknown_shapes(connection: sqlite3.Connection, run_id: int) -> list[tuple[str, str | None]]:

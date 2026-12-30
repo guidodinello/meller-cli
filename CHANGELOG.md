@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nor the shape and measures read from the description.
 - A value of the wrong type that used to end in a traceback or a database error now ends the sync
   as incomplete, with the run recorded as failed.
+- A pair still in the sitemap under a title that is not sunglasses is no longer reported as gone.
+- A pair that changed handle and title after a sync that did not reach it is no longer reported as
+  gone.
 
 ### Added
 - `meller sync`: downloads the store's sunglasses into a local SQLite database, with size, shape,
@@ -21,3 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code 3 and keeps what it fetched.
 - Project skeleton: `meller --version`, one test and the dev-standards baseline (CI, pre-commit,
   Dependabot).
+
+### Changed
+- `meller sync` no longer reports a pair as gone while it cannot be certain: after at least 10
+  pairs and 10% of the catalog leave at once (with a warning, for 3 days), or while a new pair
+  without an id may be the same one. It names those pairs apart.
