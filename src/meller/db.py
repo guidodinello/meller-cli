@@ -198,8 +198,13 @@ def known_ids(connection: sqlite3.Connection) -> dict[str, list[str]]:
 
 
 def last_titles(connection: sqlite3.Connection) -> dict[str, str]:
-    """Every handle ever listed, with the title the latest sync gave it."""
-    rows = connection.execute("SELECT handle, title FROM listings ORDER BY run_id")
+    """Every handle ever listed, with the title of the last sync that was not killed. A handle
+    that only killed syncs listed has theirs."""
+    rows = connection.execute(
+        "SELECT l.handle, l.title FROM listings l JOIN runs r USING (run_id) "
+        "ORDER BY r.status = ? DESC, l.run_id",  # killed first, so any other overwrites them
+        (RunStatus.RUNNING,),
+    )
     return {row["handle"]: row["title"] for row in rows}
 
 

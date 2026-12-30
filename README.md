@@ -34,7 +34,8 @@ The database lives at `~/.local/share/meller/meller.db` (override with `MELLER_D
 ## Where the data comes from
 
 - **The product sitemap** says which sunglasses exist: every product titled "Lentes de Sol", and
-  every pair listed before, whatever its title says now.
+  every pair listed before, whatever its title says now. A sitemap that titles nothing so is an
+  error, and nothing is stored.
 - **The store's public catalog API** (`/api/ucp/mcp`, Shopify's Storefront Catalog MCP) gives
   descriptions, prices and stock. It cannot look a pair up by URL, so a new pair is found by
   searching and looked up by its id from then on.
@@ -42,8 +43,8 @@ The database lives at `~/.local/share/meller/meller.db` (override with `MELLER_D
 ## When a pair is gone
 
 A pair is gone when it leaves the sitemap, not when a sync fails to reach it. A pair with a new
-handle and a new title is recognised by its product id. A departure is reported by one sync, and
-waits while there is a doubt:
+handle and a new title is recognised by its product id. A killed sync printed no summary, so
+nothing is compared with it. A departure is reported by one sync, and waits while there is a doubt:
 
 - **A suspicious fall**, at least 10 pairs and at least 10% of the previous sync's leaving at once:
   the sync is saved with a warning and marks them as not certain. A sync 3 days or more later that

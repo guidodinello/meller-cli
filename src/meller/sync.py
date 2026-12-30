@@ -52,10 +52,12 @@ class Summary:
 def sync(client: Client, connection: sqlite3.Connection) -> Summary:
     """Raises SourceError, storing nothing, when the sitemap cannot be read in full. After that,
     a stop keeps what was fetched and is reported in the summary."""
-    sitemap = presence.classify(fetch_sitemap(client), db.last_titles(connection))
-    listings = sitemap.listings
-    if not listings:
+    entries = fetch_sitemap(client)
+    # On the titles as they are now: the pairs listed before would hide a sitemap that names none.
+    if not any(presence.is_sunglasses(entry.title) for entry in entries):
         raise SourceError("the product sitemap lists no sunglasses")
+    sitemap = presence.classify(entries, db.last_titles(connection))
+    listings = sitemap.listings
     log.info("sitemap: %d sunglasses", len(listings))
     run_id = db.start_run(connection, listings)
     run = _Run(client, connection, run_id, listings)

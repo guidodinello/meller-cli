@@ -39,6 +39,19 @@ def refuse_calls_after(store, allowed: int, status: int = 429) -> None:
     store.intercept = intercept
 
 
+def killed_sync(store) -> None:
+    """A sync that dies at its first API call: its listing is saved, and it prints no summary."""
+
+    def kill(url, call):
+        if call:
+            raise KeyboardInterrupt
+
+    store.intercept = kill
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["sync"])
+    store.intercept = lambda url, call: None
+
+
 def test_a_first_sync_stores_every_pair_with_specs_price_and_stock(store, capsys):
     store.sell([ZURVO, BRIO])
     assert cli.main(["sync"]) == 0
@@ -228,6 +241,18 @@ def test_a_sitemap_without_sunglasses_records_nothing(store, caplog):
     assert run_statuses() == []
 
 
+@pytest.mark.parametrize("title", ["Gafas de Sol - Zurvo", ""], ids=["reworded", "dropped"])
+def test_a_sitemap_that_stops_naming_sunglasses_records_nothing(store, caplog, title):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    store.sitemap_files = {PRODUCTS_1: [Pair(ZURVO.id, title, handle=ZURVO.handle)]}
+
+    assert cli.main(["sync"]) == 1
+
+    assert "lists no sunglasses" in caplog.text
+    assert run_statuses() == ["complete"]
+
+
 def test_a_refused_sitemap_exits_3(store):
     store.intercept = lambda url, call: (429, {}, b"")
     assert cli.main(["sync"]) == 3
@@ -349,15 +374,7 @@ def test_a_departure_first_seen_by_a_killed_sync_is_reported_by_the_next(store, 
     store.sell([ZURVO, BRIO])
     cli.main(["sync"])
     store.sell([ZURVO])
-
-    def kill(url, call):
-        if call:
-            raise KeyboardInterrupt
-
-    store.intercept = kill
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(["sync"])
-    store.intercept = lambda url, call: None
+    killed_sync(store)
     capsys.readouterr()
 
     cli.main(["sync"])
@@ -693,3 +710,48 @@ def test_a_new_handle_and_title_after_an_unreached_sync_is_not_gone(store, capsy
     out = capsys.readouterr().out
     assert "stored by this sync: 1\n" in out
     assert "gone since the previous sync: 0\n" in out
+
+
+def test_a_retitle_first_seen_by_a_killed_sync_is_named_by_the_next(store, capsys):
+    store.sell([ZURVO, BRIO])
+    cli.main(["sync"])
+    retitled = Pair(BRIO.id, "Gafas de Sol - Brio Red", handle=BRIO.handle)
+    store.sell([ZURVO, retitled])
+    killed_sync(store)
+    capsys.readouterr()
+
+    cli.main(["sync"])
+
+    assert f"still listed: 1\n  {BRIO.title} -> {retitled.title}\n" in capsys.readouterr().out
+
+
+def test_a_pair_only_a_killed_sync_listed_stays_listed_and_its_retitle_is_named(store, capsys):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    store.sell([ZURVO, BRIO])
+    killed_sync(store)
+    retitled = Pair(BRIO.id, "Gafas de Sol - Brio Red", handle=BRIO.handle)
+    store.sell([ZURVO, retitled])
+    capsys.readouterr()
+
+    cli.main(["sync"])
+
+    out = capsys.readouterr().out
+    assert "sunglasses in the sitemap: 2\n" in out
+    assert f"still listed: 1\n  {BRIO.title} -> {retitled.title}\n" in out
+
+
+def test_a_fall_split_by_a_killed_sync_is_still_suspicious(store, capsys, caplog):
+    store.sell(many_pairs(25))
+    cli.main(["sync"])
+    store.sell(many_pairs(18))
+    killed_sync(store)
+    store.sell(many_pairs(10))
+    capsys.readouterr()
+
+    cli.main(["sync"])
+
+    out = capsys.readouterr().out
+    assert "gone since the previous sync: 0\n" in out
+    assert "not certain to be gone: 15\n" in out
+    assert "15 pairs that left the sitemap at once" in caplog.text

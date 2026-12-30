@@ -148,8 +148,9 @@ def test_a_rename_resolved_after_a_killed_run_is_not_new():
     assert replay(history) == Report(gone=[], held=[], new=[])
 
 
-def test_a_pair_seen_only_by_a_killed_run_is_not_new():
-    assert replay([run(first(1)), run(first(2), killed=True), run(first(1))]).new == []
+def test_a_pair_seen_only_by_a_killed_run_is_neither_new_nor_gone():
+    report = replay([run(first(1)), run(first(2), killed=True), run(first(1))])
+    assert report == Report(gone=[], held=[], new=[])
 
 
 def test_an_id_fetched_by_a_killed_run_recognises_a_later_rename():
@@ -159,3 +160,22 @@ def test_an_id_fetched_by_a_killed_run_recognises_a_later_rename():
         run([Listed("nilo", "Lentes de Sol - Nilo", "id-1")]),
     ]
     assert replay(history) == Report(gone=[], held=[], new=[])
+
+
+def test_a_rename_fetched_only_by_a_killed_run_is_recognised():
+    history = [
+        run(first(2)),
+        run(pairs(1) + [Listed("nilo", "Lentes de Sol - Nilo", "id-2")], killed=True),
+        run(pairs(1) + [Listed("nilo", "Lentes de Sol - Nilo", None)], complete=False),
+    ]
+    assert replay(history) == Report(gone=[], held=[], new=[])
+
+
+def test_a_pair_already_absent_learns_the_id_a_killed_run_fetched():
+    history = [
+        run(pairs(1) + pairs(2, fetched=False), complete=False),
+        run(pairs(1) + pairs(3, fetched=False), complete=False),  # 2 is held: 3 may be it
+        run(first(2), killed=True),
+        run(pairs(1) + [Listed("nilo", "Lentes de Sol - Nilo", "id-2")]),
+    ]
+    assert replay(history) == Report(gone=titles(3), held=[], new=[])

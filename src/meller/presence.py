@@ -37,7 +37,7 @@ class Listed:
 @dataclass(frozen=True, slots=True)
 class Run:
     started_at: datetime
-    killed: bool  # it printed no summary, so it settles nothing
+    killed: bool  # it printed no summary, so nothing is ever compared with it
     complete: bool  # every pair was asked for
     listings: Sequence[Listed]
 
@@ -53,7 +53,7 @@ class Held:
 
     title: str
     doubt: Doubt
-    since: datetime  # the first sync that did not list it
+    since: datetime  # the first sync, not killed, that did not list it
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +74,7 @@ class _Known:
 @dataclass(frozen=True, slots=True)
 class _Absent:
     pair: _Known
-    number: int  # the first run that did not list it
+    number: int  # the first run, not killed, that did not list it
     since: datetime
     fell: bool  # as part of a suspicious fall
 
@@ -113,13 +113,28 @@ def classify(entries: Iterable[Listing], last_titles: Mapping[str, str]) -> Clas
 
 
 def replay(runs: Iterable[Run]) -> Report:
-    """What the latest run that was not killed has to report, after going through every run."""
+    """What the latest run that was not killed has to report, after going through every run.
+
+    Each is compared with the run before it that was not killed. A killed one only leaves the
+    product ids it fetched, which help recognise a renamed pair.
+    """
     report = Report([], [], [])
     present: list[_Known] = []
     absent: list[_Absent] = []
-    reported = -1  # the last run that was not killed
+    killed_ids: dict[str, str] = {}  # by handle, fetched since the last run that was not killed
     for number, run in enumerate(runs):
-        now_present = _listed_by(run, number, present + [a.pair for a in absent])
+        if run.killed:
+            killed_ids |= {p.handle: p.product_id for p in run.listings if p.product_id}
+            continue
+        # An id from a killed run is newer than a known one, and older than one this run fetched.
+        present = [_identified(pair, killed_ids) for pair in present]
+        absent = [replace(a, pair=_identified(a.pair, killed_ids)) for a in absent]
+        listings = [
+            replace(p, product_id=p.product_id or killed_ids.get(p.handle)) for p in run.listings
+        ]
+        killed_ids = {}
+
+        now_present = _listed_by(listings, number, present + [a.pair for a in absent])
         listed = _matcher(now_present)
         left = [pair for pair in present if not listed(pair)]
         fell = len(left) >= FALL_PAIRS and len(left) / len(present) >= FALL_SHARE
@@ -127,8 +142,6 @@ def replay(runs: Iterable[Run]) -> Report:
         absent += [_Absent(pair, number, run.started_at, fell) for pair in left]
         present = now_present
 
-        if run.killed:
-            continue
         # The newest run that brought a pair whose id is still unknown.
         unidentified = max((p.first_seen for p in present if p.product_id is None), default=-1)
         doubts = [(a, _doubt(a, unidentified, run)) for a in absent]
@@ -139,20 +152,23 @@ def replay(runs: Iterable[Run]) -> Report:
                 (Held(a.pair.title, doubt, a.since) for a, doubt in doubts if doubt),
                 key=attrgetter("title"),
             ),
-            new=sorted(p.title for p in present if p.first_seen > reported),
+            new=sorted(p.title for p in present if p.first_seen == number),
         )
-        reported = number
     return report
 
 
-def _listed_by(run: Run, number: int, known: list[_Known]) -> list[_Known]:
-    """The run's pairs, each with what was known about it."""
+def _identified(pair: _Known, ids: Mapping[str, str]) -> _Known:
+    return replace(pair, product_id=ids.get(pair.handle, pair.product_id))
+
+
+def _listed_by(listings: Sequence[Listed], number: int, known: list[_Known]) -> list[_Known]:
+    """A run's pairs, each with what was known about it."""
     by_id = {pair.product_id: pair for pair in known if pair.product_id}
     by_handle = {pair.handle: pair for pair in known}
-    listed_handles = {listing.handle for listing in run.listings}
+    listed_handles = {listing.handle for listing in listings}
     by_title = {pair.title: pair for pair in known if pair.handle not in listed_handles}
     pairs: list[_Known] = []
-    for listing in run.listings:
+    for listing in listings:
         before = (
             by_id.get(listing.product_id)
             or by_handle.get(listing.handle)
