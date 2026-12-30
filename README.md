@@ -16,7 +16,8 @@ uv run meller sync   # download every pair of sunglasses, about 2 minutes
 
 `sync` prints how many pairs the store lists, how many it stored, and by name the ones it could
 not fetch, the ones that left the store, the ones it cannot yet tell have left, the ones no longer
-titled as sunglasses and the ones whose shape it does not know.
+titled as sunglasses and the ones whose shape it does not know. A pair it could not fetch because
+the store's answer for it is unusable is named with the reason.
 
 Exit codes: `0` ok, `1` error (network, unexpected answer, database), `3` the store refused the
 request.
@@ -25,7 +26,7 @@ The database lives at `~/.local/share/meller/meller.db` (override with `MELLER_D
 
 | Table | One row per |
 | --- | --- |
-| `runs` | sync; any `status` but `complete` means it stopped early |
+| `runs` | sync; any `status` but `complete` means it stopped early or got too little |
 | `listings` | sync and pair in the sitemap, fetched or not |
 | `products` | pair, with its parsed specs and original description |
 | `variants` | size of a pair, with its width, height and temple in mm |
@@ -56,6 +57,19 @@ It can still be wrong: a pair that gets a new handle and a title that is not sun
 change is reported as gone, as is one the store never returned that changes both handle and title,
 and every pair of a sitemap that stays broken for 3 days. And if two pairs share a title and one
 leaves, that departure is never reported.
+
+## When a pair cannot be stored
+
+Each pair is judged alone. One with no sizes, with a price that is not a whole number of cents, or
+with a field of the wrong type is rejected: it stays missing, its stored data is left as it was,
+and the sync goes on.
+
+A sync that still lacks 90% or more of the pairs after the broad searches makes no search model by
+model and is `failed` (exit 1), as is one that lacks them at the end. What it fetched is kept. The
+90% is a judgement: how much of the catalog the broad searches reach is not known.
+
+A price sent in whole pesos without decimals (`2768` for UYU 2768) cannot be told from one in
+cents, and would be stored 100 times too small.
 
 ## Limits
 

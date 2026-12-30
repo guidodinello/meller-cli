@@ -59,10 +59,11 @@ def _report(error: SourceError) -> int:
 def _print_summary(summary: Summary) -> None:
     state = "INCOMPLETE" if summary.stopped_by else "complete"
     shapes = [f"{title}: {text or 'not stated'}" for title, text in summary.unknown_shapes]
+    missing = [f"{title}: {why}" if why else title for title, why in summary.missing]
     print(f"sync {state}, {summary.requests} requests")
     print(f"sunglasses in the sitemap: {summary.listed}")
     print(f"stored by this sync: {summary.fetched}")
-    _print_names("missing from this sync", summary.missing)
+    _print_names("missing from this sync", missing)
     _print_names("gone since the previous sync", summary.gone)
     if summary.held:
         titles = [pair.title for pair in summary.held]

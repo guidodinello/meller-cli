@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from meller import cli, db, specs
+from meller import sync as sync_module
 from meller.db import connect, db_path
 
 from .store import API, PRODUCTS_1, PRODUCTS_2, SPEC_LIST, Pair, api_reply
@@ -500,28 +501,28 @@ def test_a_new_title_is_parsed_even_when_the_description_is_missing(store):
     assert tuple(row) == ("Brio", "Red", "ovalada")
 
 
-@pytest.mark.parametrize(
-    ("path", "value"),
-    [
-        ((), "a product"),
-        (("title",), None),
-        (("handle",), ["zurvo"]),
-        (("description",), "a text"),
-        (("description", "html"), 7),
-        (("tags",), 7),
-        (("id",), None),
-        (("url",), None),
-        (("media", 0, "url"), {"src": "x"}),
-        (("options", 0, "values", 0, "label"), {"size": "S"}),
-        (("variants", 0), "a size"),
-        (("variants", 0, "id"), None),
-        (("variants", 0, "sku"), ["x"]),
-        (("variants", 0, "price", "currency"), None),
-        (("variants", 0, "availability", "available"), None),
-        (("variants", 0, "sku"), 10**20),  # OverflowError
-        (("url",), "https://melleruruguay.com/\ud800"),  # UnicodeEncodeError
-    ],
-)
+WRONG_TYPES = [
+    ((), "a product"),
+    (("title",), None),
+    (("handle",), ["zurvo"]),
+    (("description",), "a text"),
+    (("description", "html"), 7),
+    (("tags",), 7),
+    (("id",), None),
+    (("url",), None),
+    (("media", 0, "url"), {"src": "x"}),
+    (("options", 0, "values", 0, "label"), {"size": "S"}),
+    (("variants", 0), "a size"),
+    (("variants", 0, "id"), None),
+    (("variants", 0, "sku"), ["x"]),
+    (("variants", 0, "price", "currency"), None),
+    (("variants", 0, "availability", "available"), None),
+    (("variants", 0, "sku"), 10**20),  # OverflowError
+    (("url",), "https://melleruruguay.com/\ud800"),  # UnicodeEncodeError
+]
+
+
+@pytest.mark.parametrize(("path", "value"), WRONG_TYPES)
 def test_a_wrong_type_in_a_product_is_a_clean_error(store, capsys, path, value):
     store.sell([ZURVO])
     store.alter = lambda answer: put(answer, path, value)
@@ -755,3 +756,202 @@ def test_a_fall_split_by_a_killed_sync_is_still_suspicious(store, capsys, caplog
     assert "gone since the previous sync: 0\n" in out
     assert "not certain to be gone: 15\n" in out
     assert "15 pairs that left the sitemap at once" in caplog.text
+
+
+def spoil(store, pairs: list[Pair], path: tuple[str | int, ...], value: object) -> None:
+    """Put `value` at `path` in every answer about these pairs."""
+    spoiled = {pair.gid for pair in pairs}
+    store.alter = lambda answer: put(answer, path, value) if answer["id"] in spoiled else answer
+
+
+def answer_empty(store, *tools: str) -> None:
+    empty = api_reply({"products": [], "pagination": {"has_next_page": False}})
+    store.intercept = lambda url, call: (200, {}, empty) if call and call["name"] in tools else None
+
+
+@pytest.mark.parametrize("broken", [1, 12], ids=["one pair", "a whole first batch"])
+def test_unusable_pairs_do_not_block_this_sync_or_the_next(store, capsys, broken):
+    pairs = many_pairs(25)
+    store.sell(pairs)
+    cli.main(["sync"])
+    searches = len(store.calls("search_catalog"))
+    spoil(store, pairs[:broken], ("variants", 0, "price"), None)
+
+    for _ in range(2):
+        capsys.readouterr()
+        assert cli.main(["sync"]) == 0
+
+        out = capsys.readouterr().out
+        assert f"stored by this sync: {25 - broken}\nmissing from this sync: {broken}\n" in out
+        assert f"  {pairs[0].title}: TypeError(" in out
+
+    assert run_statuses() == ["complete"] * 3
+    assert len(store.calls("search_catalog")) == searches
+
+
+def test_a_pair_a_broad_search_rejected_is_not_searched_by_model(store):
+    pairs = many_pairs(12)
+    store.sell(pairs)
+    spoil(store, pairs[:1], ("variants",), [])
+
+    assert cli.main(["sync"]) == 0
+
+    assert len(store.calls("search_catalog")) == len(sync_module.BROAD_QUERIES)
+
+
+@pytest.mark.parametrize(("path", "value"), WRONG_TYPES)
+def test_one_unusable_pair_leaves_the_other_stored(store, capsys, path, value):
+    store.sell([ZURVO, BRIO])
+    spoil(store, [ZURVO], path, value)
+
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert "stored by this sync: 1\nmissing from this sync: 1\n" in out
+    assert f"  {ZURVO.title}" in out
+    assert [row["title"] for row in rows("SELECT title FROM products")] == [BRIO.title]
+    assert run_statuses() == ["complete"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("variants",), [], "no sizes"),
+        (("variants", 0, "price", "amount"), 2768.0, "price 2768.0 is not a whole number"),
+        (("variants", 0, "price", "amount"), "276800", "price '276800' is not a whole number"),
+        (("variants", 0, "price", "amount"), True, "price True is not a whole number"),
+        (("variants", 0, "price", "amount"), 10**400, "OverflowError("),
+        (("variants", 0, "list_price", "amount"), 3690.0, "price 3690.0 is not a whole number"),
+    ],
+    ids=["no sizes", "float", "text", "bool", "huge", "list price"],
+)
+def test_a_pair_without_a_usable_price_is_not_stored(store, capsys, path, value, reason):
+    store.sell([ZURVO, BRIO])
+    spoil(store, [ZURVO], path, value)
+
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert f"missing from this sync: 1\n  {ZURVO.title}: {reason}" in out
+    assert [row["price"] for row in rows("SELECT price FROM observations")] == [2768]
+
+
+def test_one_bad_size_rejects_the_whole_pair(store, capsys):
+    store.sell([TWO_SIZES, BRIO])
+    spoil(store, [TWO_SIZES], ("variants", 1, "price", "amount"), 2768.0)
+
+    assert cli.main(["sync"]) == 0
+
+    assert "stored by this sync: 1\nmissing from this sync: 1\n" in capsys.readouterr().out
+    assert [row["title"] for row in rows("SELECT title FROM products")] == [BRIO.title]
+
+
+def test_a_rejected_frame_is_not_named(store, capsys):
+    frame = Pair(9, "Armazón de Receta - Zurvo Black")
+    store.sell([ZURVO])
+    store.catalog.append(frame)
+    spoil(store, [frame], ("variants",), [])
+
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert "missing from this sync: 0\n" in out
+    assert frame.title not in out
+
+
+def test_a_pair_rejected_and_then_answered_well_is_stored_and_not_named(store, capsys):
+    twice = Pair(99, "Lentes de Sol - Zurvo Olive Havana")  # two broad searches find it
+    store.sell([*many_pairs(11), twice])
+    answered: list[str] = []
+
+    def broken_the_first_time(answer):
+        if answer["id"] != twice.gid:
+            return answer
+        answered.append(answer["id"])
+        return put(answer, ("variants",), []) if len(answered) == 1 else answer
+
+    store.alter = broken_the_first_time
+
+    assert cli.main(["sync"]) == 0
+
+    out = capsys.readouterr().out
+    assert "stored by this sync: 12\nmissing from this sync: 0\n" in out
+    assert len(answered) == 2
+
+
+@pytest.mark.parametrize(
+    ("synced_before", "requests"),
+    # 2 sitemap files, the lookups, the 10 broad searches, and no search by model
+    [(False, 12), (True, 15)],
+    ids=["first sync", "later sync"],
+)
+def test_a_store_that_returns_nothing_stops_before_searching_by_model(
+    store, capsys, synced_before, requests
+):
+    store.sell(many_pairs(25))
+    if synced_before:
+        cli.main(["sync"])
+    capsys.readouterr()
+    sent = len(store.requests)
+    answer_empty(store, "lookup_catalog", "search_catalog")
+
+    assert cli.main(["sync"]) == 1
+
+    assert len(store.requests) - sent == requests
+    out = capsys.readouterr().out
+    assert "sync INCOMPLETE" in out
+    assert "stored by this sync: 0\nmissing from this sync: 25\n" in out
+    assert run_statuses()[-1] == "failed"
+
+
+def test_a_store_whose_every_pair_is_unusable_is_not_searched(store):
+    pairs = many_pairs(25)
+    store.sell(pairs)
+    cli.main(["sync"])
+    sent = len(store.requests)
+    spoil(store, pairs, ("variants",), [])
+
+    assert cli.main(["sync"]) == 1
+
+    assert len(store.requests) - sent == 5  # 2 sitemap files and 3 lookups
+    assert run_statuses() == ["complete", "failed"]
+
+
+@pytest.mark.parametrize(
+    ("answered", "code", "status"),
+    [(1, 1, "failed"), (2, 0, "complete")],
+    ids=["9 of 10 missing", "8 of 10 missing"],
+)
+def test_the_sync_fails_from_nine_pairs_in_ten_missing(store, answered, code, status):
+    pairs = many_pairs(10)
+    store.sell(pairs)
+    store.catalog = pairs[:answered]
+
+    assert cli.main(["sync"]) == code
+
+    assert run_statuses() == [status]
+
+
+def test_products_the_store_recreated_are_all_found_again(store, capsys):
+    store.sell(many_pairs(25))
+    cli.main(["sync"])
+    store.sell([Pair(pair.id + 100, pair.title) for pair in many_pairs(25)])
+    capsys.readouterr()
+
+    assert cli.main(["sync"]) == 0
+
+    assert "stored by this sync: 25\nmissing from this sync: 0\n" in capsys.readouterr().out
+
+
+def test_empty_searches_keep_what_the_lookups_bring_but_fail_the_sync(store, capsys):
+    pairs = many_pairs(36)
+    store.sell(pairs[:25])
+    cli.main(["sync"])
+    store.sell(pairs)
+    capsys.readouterr()
+    answer_empty(store, "search_catalog")
+
+    assert cli.main(["sync"]) == 1
+
+    assert "stored by this sync: 25\nmissing from this sync: 11\n" in capsys.readouterr().out
+    assert run_statuses() == ["complete", "failed"]
