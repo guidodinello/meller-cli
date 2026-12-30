@@ -12,8 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its pairs looking gone.
 - A photo, collections, description or SKU missing from an answer no longer erases the stored one,
   nor the shape and measures read from the description.
-- A value of the wrong type that used to end in a traceback or a database error now ends the sync
-  as incomplete, with the run recorded as failed.
+- One product that cannot be read or saved no longer ends the sync, nor blocks the later ones.
+  It is named with the reason, nothing of that answer is stored, and the rest are. A value of the
+  wrong type no longer ends in a traceback or a database error, and a `url` or `tags` of the wrong
+  type is no longer stored.
+- A pair with no sizes is no longer counted as stored.
+- A price that is not a whole number of cents is rejected, not stored 100 times too small.
+- A sync that still lacks 90% or more of the pairs, after the broad searches or at the end, is
+  recorded as failed, not complete, and makes no search model by model.
 - A pair still in the sitemap under a title that is not sunglasses is no longer reported as gone.
 - A pair that changed handle and title after a sync that did not reach it is no longer reported as
   gone.

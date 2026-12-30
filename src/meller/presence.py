@@ -4,7 +4,7 @@ Plain functions over the sitemap and the saved syncs: no network, no database. N
 departure is saved: it is worked out again from every sync, so a doubt is never forgotten.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -112,11 +112,14 @@ def classify(entries: Iterable[Listing], last_titles: Mapping[str, str]) -> Clas
     return Classified(listings, retitled, untitled)
 
 
-def replay(runs: Iterable[Run]) -> Report:
+def replay(runs: Iterable[Run], answered: Set[str] = frozenset()) -> Report:
     """What the latest run that was not killed has to report, after going through every run.
 
     Each is compared with the run before it that was not killed. A killed one only leaves the
     product ids it fetched, which help recognise a renamed pair.
+
+    A pair whose id is in `answered` is left out of the report: the store still answered for it
+    in this sync, under whatever name, with an answer too broken to store.
     """
     report = Report([], [], [])
     present: list[_Known] = []
@@ -146,10 +149,11 @@ def replay(runs: Iterable[Run]) -> Report:
         unidentified = max((p.first_seen for p in present if p.product_id is None), default=-1)
         doubts = [(a, _doubt(a, unidentified, run)) for a in absent]
         absent = [a for a, doubt in doubts if doubt]
+        shown = [(a, doubt) for a, doubt in doubts if a.pair.product_id not in answered]
         report = Report(
-            gone=sorted(a.pair.title for a, doubt in doubts if not doubt),
+            gone=sorted(a.pair.title for a, doubt in shown if not doubt),
             held=sorted(
-                (Held(a.pair.title, doubt, a.since) for a, doubt in doubts if doubt),
+                (Held(a.pair.title, doubt, a.since) for a, doubt in shown if doubt),
                 key=attrgetter("title"),
             ),
             new=sorted(p.title for p in present if p.first_seen == number),

@@ -25,6 +25,7 @@ DEFAULT_AGENT_PROFILE = (
 
 _NO_OPTIONS_LABEL = "Default Title"
 _MINOR_UNITS = 100
+MAX_REASON = 300  # of a rejection
 
 
 class Tool(StrEnum):
@@ -58,12 +59,27 @@ class Product:
     variants: list[Variant]
 
 
-def lookup(client: Client, ids: Sequence[str]) -> list[Product]:
+@dataclass(frozen=True, slots=True)
+class Rejected:
+    handle: str | None  # None: the answer has no readable one
+    id: str | None  # None: the same
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """The products of one answer, each judged on its own."""
+
+    products: list[Product]
+    rejected: list[Rejected]
+
+
+def lookup(client: Client, ids: Sequence[str]) -> Answer:
     """The products behind up to LOOKUP_LIMIT product or variant ids. Unknown ids are left out."""
     return _products(_call(client, Tool.LOOKUP, {"ids": list(ids)}))
 
 
-def search(client: Client, query: str, limit: int = SEARCH_LIMIT) -> Iterator[list[Product]]:
+def search(client: Client, query: str, limit: int = SEARCH_LIMIT) -> Iterator[Answer]:
     """Each page of results. The API ends near 100 or 200 results, however many match."""
     cursor: str | None = None
     while True:
@@ -114,11 +130,30 @@ def _call(client: Client, tool: Tool, catalog: dict[str, object]) -> dict[str, A
     return content
 
 
-def _products(content: dict[str, Any]) -> list[Product]:
-    try:
-        return [_product(raw) for raw in content["products"]]
-    except (KeyError, TypeError, IndexError, AttributeError) as error:
-        raise SourceError(f"unexpected product shape: {error!r}") from error
+def _products(content: dict[str, Any]) -> Answer:
+    answer = Answer([], [])
+    for raw in content["products"]:
+        try:
+            answer.products.append(_product(raw))
+        except (
+            KeyError,
+            TypeError,
+            IndexError,
+            AttributeError,
+            ValueError,  # raised here, with a message of our own
+            OverflowError,  # an integer too large to divide
+        ) as error:
+            reason = str(error) if isinstance(error, ValueError) else repr(error)
+            answer.rejected.append(
+                Rejected(_text(raw, "handle"), _text(raw, "id"), reason[:MAX_REASON])
+            )
+    return answer
+
+
+def _text(raw: object, key: str) -> str | None:
+    """What can still be read of a rejected product."""
+    value = raw.get(key) if isinstance(raw, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def _product(raw: dict[str, Any]) -> Product:
@@ -127,19 +162,31 @@ def _product(raw: dict[str, Any]) -> Product:
     media = raw.get("media")
     description = (raw.get("description") or {}).get("html")
     collections = raw.get("collections")
+    handle = raw["handle"]
+    if not isinstance(handle, str):
+        raise ValueError(f"handle {handle!r} is not a text")
+    url = raw["url"]
+    if not isinstance(url, str):
+        raise ValueError(f"url {url!r} is not a text")
+    tags = raw.get("tags")
+    if tags is not None and not (isinstance(tags, list) and all(isinstance(t, str) for t in tags)):
+        raise ValueError(f"tags {tags!r} are not a list of texts")
+    variants = [_variant(variant) for variant in raw["variants"]]
+    if not variants:
+        raise ValueError("no sizes")
     return Product(
         id=raw["id"],
-        handle=raw["handle"],
+        handle=handle,
         title=" ".join(raw["title"].split()),
-        url=raw["url"],
+        url=url,
         description=None if description is None else description or "",
         image_url=None if media is None else media[0]["url"] if media else "",
-        tags=raw.get("tags"),
+        tags=tags,
         collections=(
             None if collections is None else [each["handle"] for each in collections or []]
         ),
         size_labels=[label for label in labels if label != _NO_OPTIONS_LABEL],
-        variants=[_variant(variant) for variant in raw["variants"]],
+        variants=variants,
     )
 
 
@@ -149,8 +196,16 @@ def _variant(raw: dict[str, Any]) -> Variant:
         id=raw["id"],
         label=None if raw["title"] == _NO_OPTIONS_LABEL else raw["title"],
         sku=raw.get("sku"),
-        price=raw["price"]["amount"] / _MINOR_UNITS,
-        list_price=list_price["amount"] / _MINOR_UNITS if list_price else None,
+        price=_amount(raw["price"]),
+        list_price=_amount(list_price) if list_price else None,
         currency=raw["price"]["currency"],
         available=raw["availability"]["available"],
     )
+
+
+def _amount(money: dict[str, Any]) -> float:
+    """The API counts in cents, as whole numbers. Anything else is another unit, not a price."""
+    amount = money["amount"]
+    if type(amount) is not int:  # bool is an int too
+        raise ValueError(f"price {amount!r} is not a whole number of cents")
+    return amount / _MINOR_UNITS

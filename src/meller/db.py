@@ -23,9 +23,9 @@ DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "meller" / "meller.db"
 
 class RunStatus(StrEnum):
     RUNNING = "running"  # also what a killed sync leaves behind
-    COMPLETE = "complete"  # every pair was asked for; the store may still not know some
+    COMPLETE = "complete"  # every pair was asked for, and under 90% of them are still missing
     BLOCKED = "blocked"  # the store refused
-    FAILED = "failed"
+    FAILED = "failed"  # the store could not be read, or too much of it did not come
 
 
 _SCHEMA = """
@@ -125,57 +125,54 @@ def end_run(
         )
 
 
-def store_products(
-    connection: sqlite3.Connection, run_id: int, products: Iterable[Product]
-) -> None:
-    """Store one answer: the products, their sizes, and what each size cost in this run."""
+def store_product(connection: sqlite3.Connection, run_id: int, product: Product) -> None:
+    """Store one pair, or nothing of it: the product, its sizes, and what each cost in this run."""
     now = _now()
     with connection:
-        for product in products:
-            description = product.description
-            if description is None:
-                description = _stored_description(connection, product.id)
-            specs = parse_specs(product.title, description)
-            _upsert_product(connection, product, description, specs, now)
-            for variant in product.variants:
-                size = specs.size_for(variant.label)
-                connection.execute(
-                    """
-                    INSERT INTO variants
-                        (id, product_id, label, sku, width_mm, height_mm, temple_mm)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (id) DO UPDATE SET
-                        product_id = excluded.product_id, label = excluded.label,
-                        sku = coalesce(excluded.sku, variants.sku), width_mm = excluded.width_mm,
-                        height_mm = excluded.height_mm, temple_mm = excluded.temple_mm
-                    """,
-                    (
-                        variant.id,
-                        product.id,
-                        variant.label,
-                        variant.sku,
-                        size.width_mm,
-                        size.height_mm,
-                        size.temple_mm,
-                    ),
-                )
-                connection.execute(
-                    "INSERT OR REPLACE INTO observations "
-                    "(run_id, variant_id, price, list_price, currency, available) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        run_id,
-                        variant.id,
-                        variant.price,
-                        variant.list_price,
-                        variant.currency,
-                        variant.available,
-                    ),
-                )
+        description = product.description
+        if description is None:
+            description = _stored_description(connection, product.id)
+        specs = parse_specs(product.title, description)
+        _upsert_product(connection, product, description, specs, now)
+        for variant in product.variants:
+            size = specs.size_for(variant.label)
             connection.execute(
-                "UPDATE listings SET product_id = ? WHERE run_id = ? AND handle = ?",
-                (product.id, run_id, product.handle),
+                """
+                INSERT INTO variants
+                    (id, product_id, label, sku, width_mm, height_mm, temple_mm)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    product_id = excluded.product_id, label = excluded.label,
+                    sku = coalesce(excluded.sku, variants.sku), width_mm = excluded.width_mm,
+                    height_mm = excluded.height_mm, temple_mm = excluded.temple_mm
+                """,
+                (
+                    variant.id,
+                    product.id,
+                    variant.label,
+                    variant.sku,
+                    size.width_mm,
+                    size.height_mm,
+                    size.temple_mm,
+                ),
             )
+            connection.execute(
+                "INSERT OR REPLACE INTO observations "
+                "(run_id, variant_id, price, list_price, currency, available) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    variant.id,
+                    variant.price,
+                    variant.list_price,
+                    variant.currency,
+                    variant.available,
+                ),
+            )
+        connection.execute(
+            "UPDATE listings SET product_id = ? WHERE run_id = ? AND handle = ?",
+            (product.id, run_id, product.handle),
+        )
 
 
 def known_ids(connection: sqlite3.Connection) -> dict[str, list[str]]:
