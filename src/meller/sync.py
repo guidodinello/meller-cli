@@ -112,7 +112,7 @@ class _Run:
         return [
             f"{self._listings[handle].title} ({label})"
             for handle, listed in sorted(self._sizes_listed.items())
-            for label in sorted(listed - self._sizes_seen[handle])
+            for label in sorted(listed - self._sizes_seen[handle], key=str)  # one can be null
         ]
 
     def _search_for(self, wanted: Sequence[Listing]) -> None:
@@ -134,13 +134,28 @@ class _Run:
                 return
 
     def _store(self, products: Iterable[Product]) -> None:
-        """The sitemap decides what belongs here: searches also return frames and other pairs."""
-        listed = [product for product in products if product.handle in self._listings]
-        db.store_products(self._connection, self._run_id, listed)
-        for product in listed:
-            seen = {variant.label for variant in product.variants if variant.label}
-            self._sizes_listed.setdefault(product.handle, set()).update(product.size_labels)
-            self._sizes_seen.setdefault(product.handle, set()).update(seen)
+        """The sitemap decides what belongs here: searches also return frames and other pairs.
+
+        A wrong value that is only used once a pair is kept fails after the filter, so in a frame
+        it does not stop a sync. One that `catalog` or the filter cannot read still does.
+        """
+        try:
+            listed = [product for product in products if product.handle in self._listings]
+            db.store_products(self._connection, self._run_id, listed)
+            for product in listed:
+                seen = {variant.label for variant in product.variants if variant.label}
+                # Seen first: unseen_sizes() reads it for every handle in _sizes_listed.
+                self._sizes_seen.setdefault(product.handle, set()).update(seen)
+                self._sizes_listed.setdefault(product.handle, set()).update(product.size_labels)
+        except (
+            TypeError,
+            OverflowError,  # an integer too large for SQLite
+            UnicodeEncodeError,  # a lone surrogate
+            sqlite3.IntegrityError,
+            sqlite3.ProgrammingError,
+        ) as error:
+            # Cut short: a UnicodeEncodeError carries the whole text it failed on.
+            raise SourceError(f"unexpected product shape: {error!r}"[:300]) from error
 
     def _pending(self) -> list[Listing]:
         return db.missing(self._connection, self._run_id)

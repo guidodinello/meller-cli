@@ -49,10 +49,11 @@ class Product:
     handle: str
     title: str
     url: str
-    description: str
-    image_url: str | None
-    tags: list[str] | None  # None when the answer has none: lookup leaves them out
-    collections: list[str]
+    # None in the next four: the answer has none, so what is stored stays.
+    description: str | None
+    image_url: str | None  # "": the answer has no photo
+    tags: list[str] | None  # lookup leaves them out
+    collections: list[str] | None
     size_labels: list[str]  # every size the store lists, even if its variant did not come
     variants: list[Variant]
 
@@ -72,6 +73,8 @@ def search(client: Client, query: str, limit: int = SEARCH_LIMIT) -> Iterator[li
         content = _call(client, Tool.SEARCH, {"query": query, "pagination": pagination})
         yield _products(content)
         page = content.get("pagination") or {}
+        if not isinstance(page, dict):
+            raise SourceError(f"{Tool.SEARCH} answered an unexpected pagination: {page!r}"[:300])
         following = page.get("cursor")
         if not page.get("has_next_page") or not following or following == cursor:
             return
@@ -102,7 +105,11 @@ def _call(client: Client, tool: Tool, catalog: dict[str, object]) -> dict[str, A
     # Failures also arrive as HTTP 200, so an answer without products is an error, not "empty".
     result = reply.get("result") if isinstance(reply, dict) else None
     content = result.get("structuredContent") if isinstance(result, dict) else None
-    if not content or result.get("isError") or not isinstance(content.get("products"), list):
+    if (
+        not isinstance(content, dict)
+        or result.get("isError")
+        or not isinstance(content.get("products"), list)
+    ):
         raise SourceError(f"{tool} answered an error: {json.dumps(reply)[:300]}")
     return content
 
@@ -110,23 +117,27 @@ def _call(client: Client, tool: Tool, catalog: dict[str, object]) -> dict[str, A
 def _products(content: dict[str, Any]) -> list[Product]:
     try:
         return [_product(raw) for raw in content["products"]]
-    except (KeyError, TypeError, IndexError) as error:
+    except (KeyError, TypeError, IndexError, AttributeError) as error:
         raise SourceError(f"unexpected product shape: {error!r}") from error
 
 
 def _product(raw: dict[str, Any]) -> Product:
     """Keeps a few KB of about 136: the rest is the collections' page HTML."""
     labels = [value["label"] for option in raw.get("options") or [] for value in option["values"]]
-    media = raw.get("media") or []
+    media = raw.get("media")
+    description = (raw.get("description") or {}).get("html")
+    collections = raw.get("collections")
     return Product(
         id=raw["id"],
         handle=raw["handle"],
         title=" ".join(raw["title"].split()),
         url=raw["url"],
-        description=(raw.get("description") or {}).get("html") or "",
-        image_url=media[0]["url"] if media else None,
+        description=None if description is None else description or "",
+        image_url=None if media is None else media[0]["url"] if media else "",
         tags=raw.get("tags"),
-        collections=[collection["handle"] for collection in raw.get("collections") or []],
+        collections=(
+            None if collections is None else [each["handle"] for each in collections or []]
+        ),
         size_labels=[label for label in labels if label != _NO_OPTIONS_LABEL],
         variants=[_variant(variant) for variant in raw["variants"]],
     )

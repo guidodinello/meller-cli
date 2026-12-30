@@ -79,7 +79,8 @@ Reply = tuple[int, dict[str, str], bytes]
 
 
 class Store:
-    """`intercept` sees each request first; a reply from it replaces the store's own."""
+    """`intercept` sees each request first; a reply from it replaces the store's own.
+    `alter` rewrites each product of an API answer."""
 
     def __init__(self, pairs: list[Pair]) -> None:
         self.catalog = list(pairs)
@@ -91,6 +92,7 @@ class Store:
         self.intercept: Callable[[str, dict[str, Any] | None], Reply | None] = lambda url, call: (
             None
         )
+        self.alter: Callable[[dict[str, Any]], Any] = lambda answer: answer
 
     def sell(self, pairs: list[Pair]) -> None:
         self.catalog = list(pairs)
@@ -129,6 +131,7 @@ class Store:
         products = (
             self._found(catalog) if call["name"] == "search_catalog" else self._by_id(catalog)
         )
+        products = [self.alter(product) for product in products]
         return api_reply({"products": products, "pagination": {"has_next_page": False}})
 
     def _found(self, catalog: dict[str, Any]) -> list[dict[str, Any]]:

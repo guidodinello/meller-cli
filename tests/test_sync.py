@@ -2,13 +2,14 @@
 
 import json
 import sqlite3
+from typing import Any
 
 import pytest
 
 from meller import cli, db, specs
 from meller.db import connect, db_path
 
-from .store import API, PRODUCTS_1, PRODUCTS_2, SPEC_LIST, Pair
+from .store import API, PRODUCTS_1, PRODUCTS_2, SPEC_LIST, Pair, api_reply
 
 ZURVO = Pair(1, "Lentes de Sol - Zurvo Black Olive")
 BRIO = Pair(2, "Lentes de Sol - Brio Red")
@@ -201,7 +202,17 @@ def test_an_api_error_sent_as_http_200_is_not_an_empty_answer(store, capsys):
     assert run_statuses() == ["failed"]
 
 
-@pytest.mark.parametrize("broken", [(500, {}, b""), (200, {}, b"<urlset>")], ids=["http", "xml"])
+HOME_PAGE_ONLY = (
+    b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    b"<url><loc>https://melleruruguay.com/</loc></url></urlset>"
+)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [(500, {}, b""), (200, {}, b"<urlset>"), (200, {}, b"<urlset/>"), (200, {}, HOME_PAGE_ONLY)],
+    ids=["http", "xml", "empty", "home page only"],
+)
 def test_one_unreadable_product_file_records_nothing(store, broken):
     store.sitemap_files = {PRODUCTS_1: [ZURVO], PRODUCTS_2: [BRIO]}
     store.intercept = lambda url, call: broken if url == PRODUCTS_2 else None
@@ -345,3 +356,220 @@ def test_a_departure_first_seen_by_a_killed_sync_is_reported_by_the_next(store, 
 
     assert f"gone since the previous sync: 1\n  {BRIO.title}\n" in capsys.readouterr().out
     assert run_statuses() == ["complete", "running", "complete"]
+
+
+TWO_SIZES = Pair(
+    1,
+    "Lentes de Sol - Zurvo Black Olive",
+    handle="zurvo",
+    description="Protección UV: 400 Medidas: S - Ancho: 136mm, altura: 42mm "
+    "L - Frontal: 141 mm, Alto: 46 mm Forma: Ovalada",
+    stock={"L": False, "S": True},
+)
+ABSENT = sentinel("ABSENT")
+
+
+def put(answer: dict[str, Any], path: tuple[str | int, ...], value: object) -> Any:
+    """The answer with `value` at `path`, or without that key when the value is ABSENT."""
+    if not path:
+        return value
+    *parents, key = path
+    target: Any = answer
+    for parent in parents:
+        target = target[parent]
+    if value is ABSENT:
+        del target[key]
+    else:
+        target[key] = value
+    return answer
+
+
+def stored() -> list[dict[str, Any]]:
+    """What a sync could overwrite, one row for each size."""
+    return [
+        dict(row)
+        for row in rows(
+            "SELECT image_url, collections, description, shape, shape_text, sku, "
+            "width_mm, height_mm FROM products p JOIN variants v ON v.product_id = p.id "
+            "ORDER BY v.label"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("media",), ABSENT),
+        (("media",), None),
+        (("media", 0, "url"), None),
+        (("collections",), ABSENT),
+        (("collections",), None),
+        (("description",), ABSENT),
+        (("description",), None),
+        (("description",), {}),
+        (("description", "html"), None),
+        (("variants", 0, "sku"), ABSENT),
+        (("variants", 0, "sku"), None),
+    ],
+)
+def test_a_field_missing_from_a_lookup_keeps_the_stored_value(store, path, value):
+    store.sell([TWO_SIZES])
+    cli.main(["sync"])
+    before = stored()
+    assert [row["width_mm"] for row in before] == [141, 136]
+    store.alter = lambda answer: put(answer, path, value)
+
+    assert cli.main(["sync"]) == 0
+
+    assert store.calls("lookup_catalog")
+    assert stored() == before
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "column", "expected"),
+    [
+        (("media",), [], "image_url", None),
+        (("collections",), [], "collections", "[]"),
+        (("description", "html"), "", "description", ""),
+        (("description", "html"), "", "shape", None),
+        (("description", "html"), "", "width_mm", None),
+        (("variants", 0, "sku"), "", "sku", ""),
+    ],
+)
+def test_a_field_present_but_empty_overwrites_the_stored_value(
+    store, path, value, column, expected
+):
+    store.sell([ZURVO])
+    cli.main(["sync"])
+    store.alter = lambda answer: put(answer, path, value)
+
+    assert cli.main(["sync"]) == 0
+
+    assert [row[column] for row in stored()] == [expected]
+
+
+def test_a_new_pair_without_those_fields_is_stored(store):
+    def strip(answer):
+        for key in ("media", "collections", "description"):
+            del answer[key]
+        return answer
+
+    store.sell([ZURVO])
+    store.alter = strip
+
+    assert cli.main(["sync"]) == 0
+
+    [row] = stored()
+    assert (row["image_url"], row["collections"], row["description"]) == (None, "[]", "")
+
+
+def test_a_new_title_is_parsed_even_when_the_description_is_missing(store):
+    store.sell([TWO_SIZES])
+    cli.main(["sync"])
+    store.sell([Pair(1, "Lentes de Sol - Brio Red", handle="zurvo", stock=TWO_SIZES.stock)])
+    store.alter = lambda answer: put(answer, ("description",), ABSENT)
+
+    assert cli.main(["sync"]) == 0
+
+    [row] = rows("SELECT model, name_colour, shape FROM products")
+    assert tuple(row) == ("Brio", "Red", "ovalada")
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ((), "a product"),
+        (("title",), None),
+        (("handle",), ["zurvo"]),
+        (("description",), "a text"),
+        (("description", "html"), 7),
+        (("tags",), 7),
+        (("id",), None),
+        (("url",), None),
+        (("media", 0, "url"), {"src": "x"}),
+        (("options", 0, "values", 0, "label"), {"size": "S"}),
+        (("variants", 0), "a size"),
+        (("variants", 0, "id"), None),
+        (("variants", 0, "sku"), ["x"]),
+        (("variants", 0, "price", "currency"), None),
+        (("variants", 0, "availability", "available"), None),
+        (("variants", 0, "sku"), 10**20),  # OverflowError
+        (("url",), "https://melleruruguay.com/\ud800"),  # UnicodeEncodeError
+    ],
+)
+def test_a_wrong_type_in_a_product_is_a_clean_error(store, capsys, path, value):
+    store.sell([ZURVO])
+    store.alter = lambda answer: put(answer, path, value)
+
+    assert cli.main(["sync"]) == 1
+
+    assert "sync INCOMPLETE" in capsys.readouterr().out
+    assert run_statuses() == ["failed"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [["no products"], {"products": [], "pagination": "next"}],
+    ids=["content", "pagination"],
+)
+def test_a_wrong_type_around_the_products_is_a_clean_error(store, capsys, content):
+    store.sell(many_pairs(12))  # enough models for the broad searches, which read the pages
+    store.intercept = lambda url, call: (200, {}, api_reply(content)) if call else None
+
+    assert cli.main(["sync"]) == 1
+
+    assert "sync INCOMPLETE" in capsys.readouterr().out
+    assert run_statuses() == ["failed"]
+
+
+def test_pages_that_are_never_read_do_not_stop_a_sync(store):
+    store.sell([ZURVO])
+    reply = api_reply({"products": [ZURVO.answer(["Default Title"], tags=True)], "pagination": 7})
+    store.intercept = lambda url, call: (200, {}, reply) if call else None
+
+    assert cli.main(["sync"]) == 0
+
+    assert run_statuses() == ["complete"]
+
+
+def test_a_null_size_title_is_still_stored(store):
+    store.sell([ZURVO])
+    store.alter = lambda answer: put(answer, ("variants", 0, "title"), None)
+
+    assert cli.main(["sync"]) == 0
+
+    assert [row["label"] for row in rows("SELECT label FROM variants")] == [None]
+    assert run_statuses() == ["complete"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("handle",), None),
+        (("url",), None),
+        (("id",), None),
+        (("description", "html"), 7),
+        (("tags",), 7),
+    ],
+)
+def test_a_wrong_type_in_a_frame_does_not_stop_a_sync(store, path, value):
+    store.sell([ZURVO])
+    store.catalog.append(Pair(9, "Armazón de Receta - Zurvo Black"))
+    store.alter = lambda answer: (
+        put(answer, path, value) if answer["title"].startswith("Armazón") else answer
+    )
+
+    assert cli.main(["sync"]) == 0
+
+    assert [row["title"] for row in rows("SELECT title FROM products")] == [ZURVO.title]
+    assert run_statuses() == ["complete"]
+
+
+def test_a_null_size_among_the_unseen_ones_does_not_break_the_summary(store, capsys):
+    store.sell([Pair(1, ZURVO.title, stock={"S": True})])
+    sizes = [{"label": "S"}, {"label": "L"}, {"label": None}]
+    store.alter = lambda answer: put(answer, ("options", 0, "values"), sizes)
+
+    assert cli.main(["sync"]) == 0
+
+    assert "sizes without stock data: 2\n" in capsys.readouterr().out

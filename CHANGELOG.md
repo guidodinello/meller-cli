@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A product file in the sitemap that holds no products is an error and nothing is stored, instead
+  of its pairs looking gone.
+- A photo, collections, description or SKU missing from an answer no longer erases the stored one,
+  nor the shape and measures read from the description.
+- A value of the wrong type that used to end in a traceback or a database error now ends the sync
+  as incomplete, with the run recorded as failed.
+
 ### Added
 - `meller sync`: downloads the store's sunglasses into a local SQLite database, with size, shape,
   colours, lens category, polarization, price and stock. It stops at the first refusal with exit
