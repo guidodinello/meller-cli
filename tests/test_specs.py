@@ -12,15 +12,21 @@ def specs(description: str, title: str = TITLE):
 @pytest.mark.parametrize(
     "description",
     [
-        "Un modelo. Protección UV: 400 - Categoría 3 Lente: Tac polarizado Material: Acetato "
-        "Medidas: Ancho: 145mm, altura: 44mm, profundidad: 150mm Forma: Cuadrado "
-        "Color del lente: Gris Oscuro Color del armazón: Carey",
-        "Un modelo. Protección UVUV400 - Categoría 3 Lente: TAC polarizada Material: Acetato "
-        "Medidas - Frontal: 145 mm, Alto: 44 mm, Patillas: 150 mm. FormaCuadrada "
-        "Color de la lente: Gris Oscuro Color de la montura: Carey DiseñoCómodo",
-        "UN MODELO. PROTECCION UVUV400 - CATEGORÍA 3 LENTE: TAC POLARIZADA MATERIAL: ACETATO "
-        "MEDIDAS - Frontal: 145 mm, Alto: 44 mm, Patillas: 150 mm. FORMA: Cuadrada "
-        "COLOR DE LA LENTE: Gris Oscuro COLOR DE LA MONTURA: Carey DISEÑO: Cómodo",
+        (
+            "Un modelo. Protección UV: 400 - Categoría 3 Lente: Tac polarizado Material: Acetato "
+            "Medidas: Ancho: 145mm, altura: 44mm, profundidad: 150mm Forma: Cuadrado "
+            "Color del lente: Gris Oscuro Color del armazón: Carey"
+        ),
+        (
+            "Un modelo. Protección UVUV400 - Categoría 3 Lente: TAC polarizada Material: Acetato "
+            "Medidas - Frontal: 145 mm, Alto: 44 mm, Patillas: 150 mm. FormaCuadrada "
+            "Color de la lente: Gris Oscuro Color de la montura: Carey DiseñoCómodo"
+        ),
+        (
+            "UN MODELO. PROTECCION UVUV400 - CATEGORÍA 3 LENTE: TAC POLARIZADA MATERIAL: ACETATO "
+            "MEDIDAS - Frontal: 145 mm, Alto: 44 mm, Patillas: 150 mm. FORMA: Cuadrada "
+            "COLOR DE LA LENTE: Gris Oscuro COLOR DE LA MONTURA: Carey DISEÑO: Cómodo"
+        ),
     ],
     ids=["ancho-armazon", "frontal-montura-no-colon", "upper-case"],
 )

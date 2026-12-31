@@ -66,35 +66,35 @@ _SHAPE_WORDS = {
     Shape.REDONDA: r"redond[ao]s?\b",
 }
 
-_TITLE_PREFIX = re.compile(r"lentes de sol\W*", re.I)
+_TITLE_PREFIX = re.compile(r"lentes de sol\W*", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"[\ufeff\s]+")
-_SPEC_LIST = re.compile(r"protecci[oó]n\W*uv|\b(?:lente|material|medidas|forma)\s*:", re.I)
+_SPEC_LIST = re.compile(r"protecci[oó]n\W*uv|\b(?:lente|material|medidas|forma)\s*:", re.IGNORECASE)
 _NEXT_FIELD = (
     r"\s*\.?\s*(?=color|dise[ñn]o|material|medidas|\bforma|protecci|lente\s*:|estilo|\.|\*|$)"
 )
 # The colon is optional: some texts say "FormaCuadrada".
-_SHAPE_FIELD = re.compile(rf"\bforma\s*:?\s*(.{{1,40}}?){_NEXT_FIELD}", re.I)
+_SHAPE_FIELD = re.compile(rf"\bforma\s*:?\s*(.{{1,40}}?){_NEXT_FIELD}", re.IGNORECASE)
 _LENS_COLOUR = re.compile(
     r"color(?:es)? del?(?: las?| los)? (?:lentes?|cristal(?:es)?)"
     rf"\s*:?\s*(.{{1,40}}?){_NEXT_FIELD}",
-    re.I,
+    re.IGNORECASE,
 )
 _FRAME_COLOUR = re.compile(
     rf"color(?:es)? del?(?: la)? (?:armaz[oó]n|montura|marco)\s*:?\s*(.{{1,40}}?){_NEXT_FIELD}",
-    re.I,
+    re.IGNORECASE,
 )
-_CATEGORY = re.compile(r"categor[ií]a\W*(\d)", re.I)
-_POLARIZED = re.compile(r"polarizad", re.I)
-_NOT_POLARIZED = re.compile(r"\b(?:no|sin)\b[^.]{0,20}polariza", re.I)
+_CATEGORY = re.compile(r"categor[ií]a\W*(\d)", re.IGNORECASE)
+_POLARIZED = re.compile(r"polarizad", re.IGNORECASE)
+_NOT_POLARIZED = re.compile(r"\b(?:no|sin)\b[^.]{0,20}polariza", re.IGNORECASE)
 _SIZE_LABEL = re.compile(r"\b([A-Z]{1,3})\s*[-:]\s*(?=(?i:ancho|frontal))")
 # The whole number or nothing: "11O mm", with a letter O, is unknown rather than 11.
 _MILLIMETRES = r"\W{0,5}(\d{2,3})(?=\s*mm|(?![.,]\d)\W|$)"
-_WIDTH = re.compile(rf"\b(?:ancho|frontal){_MILLIMETRES}", re.I)
-_HEIGHT = re.compile(rf"\b(?:altura|alto){_MILLIMETRES}", re.I)
-_TEMPLE = re.compile(rf"\b(?:patillas?|profundidad){_MILLIMETRES}", re.I)
+_WIDTH = re.compile(rf"\b(?:ancho|frontal){_MILLIMETRES}", re.IGNORECASE)
+_HEIGHT = re.compile(rf"\b(?:altura|alto){_MILLIMETRES}", re.IGNORECASE)
+_TEMPLE = re.compile(rf"\b(?:patillas?|profundidad){_MILLIMETRES}", re.IGNORECASE)
 _MEASURE_STARTS = [
-    re.compile(rf"\b(?:{names})\W{{0,5}}\d", re.I)
+    re.compile(rf"\b(?:{names})\W{{0,5}}\d", re.IGNORECASE)
     for names in ("ancho|frontal", "altura|alto", "patillas?|profundidad")
 ]
 
@@ -127,7 +127,7 @@ def _first(pattern: re.Pattern[str], text: str) -> str | None:
 
 
 def _shapes(text: str) -> list[Shape]:
-    return [shape for shape, words in _SHAPE_WORDS.items() if re.search(words, text, re.I)]
+    return [shape for shape, words in _SHAPE_WORDS.items() if re.search(words, text, re.IGNORECASE)]
 
 
 def _polarized(text: str) -> bool | None:

@@ -4,7 +4,8 @@ Plain functions over the sitemap and the saved syncs: no network, no database. N
 departure is saved: it is worked out again from every sync, so a doubt is never forgotten.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -112,7 +113,7 @@ def classify(entries: Iterable[Listing], last_titles: Mapping[str, str]) -> Clas
     return Classified(listings, retitled, untitled)
 
 
-def replay(runs: Iterable[Run], answered: Set[str] = frozenset()) -> Report:
+def replay(runs: Iterable[Run], answered: AbstractSet[str] = frozenset()) -> Report:
     """What the latest run that was not killed has to report, after going through every run.
 
     Each is compared with the run before it that was not killed. A killed one only leaves the

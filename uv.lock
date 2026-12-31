@@ -83,7 +83,7 @@ requires-dist = [{ name = "logger", git = "https://github.com/guidodinello/logge
 dev = [
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.11" },
+    { name = "ruff", specifier = ">=0.17" },
 ]
 
 [[package]]
